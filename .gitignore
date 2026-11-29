@@ -14,6 +14,21 @@
 **/*.usdc
 **/*.usdz
 
+# Deliberate exception: the combined Go2 + Open Manipulator X asset (with the corrected arm mounting
+# position) has no other distribution mechanism today -- unlike most USD assets here, it's not pulled from
+# Nucleus at runtime, so unitree_go2witharm_cfg.py can't load the robot at all without this file present.
+# Single-file exception, not a blanket unblock -- every other USD file in the repo stays ignored.
+!/src/env/quadruped_go2_locomotion/resources/go2withArm/go2withOpenXstatic.usd
+
+# Second deliberate exception, for the same reason: go2withOpenXstatic.usd carries a PAYLOAD to
+# '../openManipulator/open_manipulator_x_static.usd' -- note the `.usd` extension. Only the `.usda` sibling was
+# ever committed (it predates the ignore rules above, which is why it is tracked at all), so on a fresh clone
+# that payload could not resolve, the arm loaded as an empty prim, and env creation died in the arm contact
+# sensor with "could not find any bodies with contact reporter API". The file below is ASCII-identical to
+# open_manipulator_x_static.usda; USD's `.usd` extension auto-detects ASCII vs crate, so one file satisfies the
+# payload. Keep the two in sync, or repoint the payload inside go2withOpenXstatic.usd at the `.usda` instead.
+!/src/env/quadruped_go2_locomotion/resources/openManipulator/open_manipulator_x_static.usd
+
 # Python
 .DS_Store
 **/*.egg-info/
@@ -30,8 +45,8 @@ docker/.container.cfg
 # IDE
 **/.idea/
 **/.vscode/
-# Don't ignore the top-level .vscode directory as it is
-# used to configure VS Code settings
+*.vscode/
+*.claude/
 !.vscode
 
 # Outputs
@@ -56,7 +71,7 @@ _build
 # RL-Games
 **/runs/*
 **/logs/rsl_rl/
-# **/logs/*
+**/logs/*
 **/recordings/*
 
 # Pre-Trained Checkpoints
@@ -66,11 +81,16 @@ _build
 **/*.pt
 **/*.pth
 
+# Curated trained models checked into the repo on purpose -- see models/README.md. Only the run's final
+# checkpoint + exported policy should actually be staged per run; intermediate model_N.pt checkpoints stay
+# untracked even here (that's a staging discipline, not enforced by a pattern -- there's no reliable way to
+# gitignore "everything except the highest N" by filename).
+!models/**/*.pt
+
 # Teleop Recorded Dataset
 /datasets/
 
-# Tests
-tests/
+# Tests live next to the code they test (src/<stage>/tests/) and ARE tracked; only caches are ignored (see above).
 
 # Docker history
 .isaac-lab-docker-history
@@ -78,3 +98,13 @@ tests/
 # TacSL sensor
 **/tactile_record/*
 **/gelsight_r15_data/*
+
+# sim2sim: Menagerie Go2 model, fetched by src/sim2sim/fetch_go2_model.sh
+src/sim2sim/mujoco/menagerie/
+
+# Wireless relay shared secret (never commit)
+src/deploy/relay.key
+
+# AP hostapd config holds the wpa_passphrase (never commit)
+src/deploy/wireless/hostapd.conf
+src/deploy/wireless/*.secret
