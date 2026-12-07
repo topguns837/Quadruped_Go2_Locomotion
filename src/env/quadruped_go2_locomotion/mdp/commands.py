@@ -84,7 +84,9 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         # --manual_commands mode to replace automatic resampling with an exact, user-typed command.
         # Off by default: training and the existing random-command play mode are unaffected.
         self.manual_override = False
-        self.manual_command = torch.zeros(5, device=self.device)
+        # 6 wide like vel_command_b: until the first set_manual_command, stand at the nominal height.
+        self.manual_command = torch.zeros(6, device=self.device)
+        self.manual_command[5] = self.cfg.nominal_height
 
     @property
     def command(self) -> torch.Tensor:
