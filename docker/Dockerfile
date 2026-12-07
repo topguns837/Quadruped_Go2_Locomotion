@@ -312,6 +312,21 @@ FROM base AS app
 # mujoco 3.15.0 is the version sim2sim was verified with (against numpy 1.26).
 RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install "mujoco==3.15.0" "numpy<2"
 
+# tensordict: rsl-rl-lib only sets a minimum, so a fresh build picks the newest release, which imports
+# torch.utils._pytree.is_structseq_instance. The image's torch 2.7 has no such function and every train / play launch
+# dies on `from rsl_rl.runners import OnPolicyRunner`. 0.8.x is the release line that pairs with torch 2.7.
+#
+# --no-deps is required. Letting pip resolve dependencies re-checks torch's own pins and DOWNGRADES the nvidia-*-cu12
+# libraries force-installed above, so LD_PRELOAD then names files that no longer exist. The two packages tensordict
+# 0.8 needs beyond what is already installed do not depend on torch, so they are installed normally.
+# The last command fails the build if either problem comes back.
+RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-deps "tensordict==0.8.3" && \
+    ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install importlib-metadata orjson && \
+    ${ISAACLAB_PATH}/_isaac_sim/python.sh -c "import os, re; \
+missing = [p for p in re.split(r'[:\s]+', os.environ.get('LD_PRELOAD', '')) if p and not os.path.isfile(p)]; \
+assert not missing, f'LD_PRELOAD names missing libraries: {missing}'; \
+from rsl_rl.runners import DistillationRunner, OnPolicyRunner"
+
 RUN echo "export ISAACLAB_PATH=${ISAACLAB_PATH}" >> /root/.bashrc && \
     echo "alias isaaclab=${ISAACLAB_PATH}/isaaclab.sh" >> /root/.bashrc && \
     echo "alias python=${ISAACLAB_PATH}/_isaac_sim/python.sh" >> /root/.bashrc && \
