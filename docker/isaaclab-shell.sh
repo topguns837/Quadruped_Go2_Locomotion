@@ -54,7 +54,18 @@ else
     PLAY_ARGS=""
 fi
 
-PLAY_CMD="isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play ${PLAY_ARGS} --manual_commands --live_plot"
+# Play and eval default to the latest committed model (models/), typed out in full so it is visible and editable.
+# For a run you trained yourself, replace the path with `logs` (newest local run; add --experiment_name <name> for a
+# profile other than the default, e.g. go2_obs_stacking_with_height_single_phase), or with any file or run folder.
+# -I: ignore PYTHONPATH & co. from the calling shell (ROS, Isaac Sim), which can break the system python3.
+if LATEST_MODEL="$(python3 -I "${REPO_ROOT}/src/common/model_paths.py" latest)"; then
+    CHECKPOINT_ARG="--checkpoint ${LATEST_MODEL}"
+else
+    echo "WARNING: could not find the latest committed model; play/eval commands are typed without --checkpoint." >&2
+    CHECKPOINT_ARG=""
+fi
+
+PLAY_CMD="isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play ${PLAY_ARGS} ${CHECKPOINT_ARG} --manual_commands --live_plot"
 
 # live_dashboard.py's default matplotlib backend crashes in this container (no working Qt/GTK binding --
 # see docker/Dockerfile's note next to the feh apt install), so it runs in --output mode: periodically
@@ -133,10 +144,10 @@ SIM2SIM_DASHBOARD_CMD="isaaclab -p src/common/live_dashboard.py --logdir logs/si
 SIM2SIM_VIEW_CMD="feh --scale-down --reload 0.5 /tmp/sim2sim_dashboard.png"
 
 # Isaac-vs-MuJoCo velocity-tracking comparison (src/play/eval_velocity_tracking.py): needs the full Kit
-# runtime for the Isaac half, so `isaaclab -p`, unlike SIM2SIM_CMD above. With no --checkpoint it resolves the
-# latest run/checkpoint the same way `play.py --resume` does. Self-contained: no paired dashboard/viewer pane
+# runtime for the Isaac half, so `isaaclab -p`, unlike SIM2SIM_CMD above. It evaluates the same checkpoint as the
+# play window (CHECKPOINT_ARG) and picks that model's deploy profile for the MuJoCo half by itself. Self-contained: no paired dashboard/viewer pane
 # needed (it prints one report and exits), same reasoning as PREFLIGHT_CMD.
-SIM2SIM_EVAL_CMD="isaaclab -p src/play/eval_velocity_tracking.py --headless"
+SIM2SIM_EVAL_CMD="isaaclab -p src/play/eval_velocity_tracking.py --headless ${CHECKPOINT_ARG}"
 
 docker exec -it "${CONTAINER_NAME}" bash -lc '
   tmux new-session -d -s isaaclab -n list-envs

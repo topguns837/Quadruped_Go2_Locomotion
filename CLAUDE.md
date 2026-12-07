@@ -113,7 +113,11 @@ Then use the same pattern: `isaaclab-python -c "..."`
 # Run inside the container; resumes from the latest checkpoint and writes to ONE folder (train.py --run_dir).
 BATCH=2000 TARGET=18000 EXTRA="--headless --num_envs 2048" bash src/training/train_batched.sh
 
-# Play a trained checkpoint
+# Play the latest committed model (models/); `--checkpoint logs` plays the newest local run instead
+# (also --load_run / --experiment_name, or a file or folder path). Rules: src/common/model_paths.py
+# --deploy_profile <name> plays the model that deploy profile points at. Play / eval rebuild the observation layout,
+# history, command width, kp/kd and action scale from the model's params/env.yaml (src/play/policy_interface.py), so
+# older layouts load unchanged. A new observation term or function used in training must be added to its _TERMS table.
 ../IsaacLab/isaaclab.sh -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1
 
 # Validate environment wiring (zero action)

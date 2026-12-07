@@ -149,10 +149,13 @@ This shows a menu:
    ```
    list-envs:  isaaclab -p src/env/tools/list_envs.py
    train:      bash src/training/train.sh --profile obs_stacking_with_height        # a weak GPU gets the single-phase profile with --gui --num_envs 1
-   play:       isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --manual_commands --live_plot
+   play:       isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --checkpoint <latest committed model> ...
    hardware:   python.sh src/deploy/deploy_real.py --deploy_profile go2_obs_stacking --safety_profile confident --dry_run ...
    sim2sim:    python.sh src/sim2sim/sim2sim_mujoco.py --config src/deploy/profiles/go2_obs_stacking.yaml ...
    ```
+   In the `play` command, `--checkpoint` can be changed to any other model (or replaced with
+   `--deploy_profile <name>`): the observation layout and joint gains are set from the model's saved settings.
+
    Switch windows with `Ctrl-b` then a number (`0`-`4`), or `Ctrl-b n`/`p`.
 2. **Build docker image**, runs `docker/build.sh` (`docker compose build`).
 3. **Open empty container**, runs `docker/shell.sh`: a bare tmux prompt at

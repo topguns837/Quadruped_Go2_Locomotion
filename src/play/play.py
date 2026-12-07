@@ -17,6 +17,8 @@ from isaaclab.app import AppLauncher
 # cli_args lives in src/common (shared by training, play and eval)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common"))
 import cli_args  # isort: skip
+import model_paths  # isort: skip
+import policy_interface  # isort: skip
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
@@ -37,6 +39,15 @@ parser.add_argument(
     help="Use the pre-trained checkpoint from Nucleus.",
 )
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
+parser.add_argument(
+    "--deploy_profile",
+    type=str,
+    default=None,
+    help=(
+        "A src/deploy/profiles/ name or YAML path: play the model it points at (unless --checkpoint or a logs flag "
+        "selects another) and report where its settings differ from what that model was trained with."
+    ),
+)
 parser.add_argument(
     "--manual_commands",
     action="store_true",
@@ -149,7 +160,6 @@ from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper, export_po
 from isaaclab_rl.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
 
 import isaaclab_tasks  # noqa: F401
-from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import quadruped_go2_locomotion  # noqa: F401
@@ -236,21 +246,23 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
 
-    # specify directory for logging experiments
-    log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
-    log_root_path = os.path.abspath(log_root_path)
-    print(f"[INFO] Loading experiment from directory: {log_root_path}")
+    # which checkpoint: the latest committed model unless a file, directory or logs/ run is asked for (model_paths.py)
     if args_cli.use_pretrained_checkpoint:
         resume_path = get_published_pretrained_checkpoint("rsl_rl", train_task_name)
         if not resume_path:
             print("[INFO] Unfortunately a pre-trained checkpoint is currently unavailable for this task.")
             return
-    elif args_cli.checkpoint:
-        resume_path = retrieve_file_path(args_cli.checkpoint)
     else:
-        resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
+        resume_path = retrieve_file_path(model_paths.resolve_from_cli(args_cli, agent_cfg, hydra_args))
 
-    log_dir = os.path.dirname(resume_path)
+    # export, videos and diagnostics go here; a committed model under models/ is never written into
+    log_dir = model_paths.output_dir(os.path.abspath(resume_path))
+    print(f"[INFO] Playing checkpoint: {resume_path}")
+    print(f"[INFO] Output directory:   {log_dir}")
+
+    # input layer, gains and action scale as the model was trained (params/env.yaml beside it)
+    profile = model_paths.deploy_profile_path(args_cli.deploy_profile) if args_cli.deploy_profile else None
+    policy_interface.configure(os.path.abspath(resume_path), env_cfg, agent_cfg, hydra_args, deploy_profile=profile)
 
     if args_cli.trace_out and args_cli.trace_deterministic_reset:
         env_cfg.events.reset_base.params["pose_range"] = {"x": (0.0, 0.0), "y": (0.0, 0.0), "yaw": (0.0, 0.0)}
@@ -291,6 +303,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
+    mismatch = policy_interface.dimension_error(
+        resume_path, env.unwrapped.observation_manager.group_obs_dim, agent_cfg.to_dict()["obs_groups"]
+    )
+    if mismatch:
+        policy_interface.exit_with_error(mismatch)
+
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
     # load previously trained model
     if agent_cfg.class_name == "OnPolicyRunner":
@@ -322,7 +340,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         normalizer = None
 
     # export policy to onnx/jit
-    export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
+    export_model_dir = os.path.join(log_dir, "exported")
     export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
     export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
 

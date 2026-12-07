@@ -2,13 +2,14 @@
 
 | File | Purpose |
 |---|---|
-| `play.py` | Play a checkpoint (`--manual_commands` slider, `--live_plot`, `--trace_out`/`--scenario` for traces). Also exports `exported/policy.{pt,onnx}` next to the checkpoint. |
-| `eval_velocity_tracking.py` | Isaac-vs-MuJoCo velocity/pitch/lean tracking comparison for one checkpoint (works with single-frame and stacked policies; pass the matching `--mujoco_config` deploy profile). `src/sim2sim/run_sim2sim_eval.sh` compares seeded random command schedules instead. |
+| `play.py` | Play a checkpoint (`--manual_commands` slider, `--live_plot`, `--trace_out`/`--scenario` for traces, `--deploy_profile` to pick the model a profile points at). Also exports `exported/policy.{pt,onnx}`. |
+| `policy_interface.py` | Reads the model's `params/env.yaml` and matches the environment to it before it is created: observation terms and order, stacked frames, command width, joint-velocity filter, kp/kd, action scale. Used by play and eval. |
+| `eval_velocity_tracking.py` | Isaac-vs-MuJoCo velocity/pitch/lean tracking comparison for one checkpoint (both simulators use the model's saved settings; `--mujoco_config` overrides the MuJoCo side). `src/sim2sim/run_sim2sim_eval.sh` compares seeded random command schedules instead. |
 | `verify_obs_stacking.py` | Confirms the deploy-side observation-stack layout flags against the real env (gate before hardware): runs the env once with history 1 and once stacked, each in its own process, and checks `deploy_real.ObsHistory` reproduces the env's vector. Prints PASS/FAIL. |
 
 ```bash
 isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 --checkpoint models/<run>/model_<N>.pt
 ```
 
-Note: `play.py` re-exports the policy into `<checkpoint dir>/exported/`; if you point it at a committed `models/`
-checkpoint, `git checkout` the exported files afterwards.
+Which checkpoint loads, and which models can be played, is in the [root README](../../README.md#3-play-and-evaluate-a-policy-in-isaac-sim).
+A committed `models/` checkpoint is never written into: its outputs go to `logs/play/<name>/`.

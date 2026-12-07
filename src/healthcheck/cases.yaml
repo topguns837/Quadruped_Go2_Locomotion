@@ -457,6 +457,73 @@ cases:
       - {fn: jit_input_dim, args: {path: "logs/rsl_rl/healthcheck_single/run_single/exported/policy.pt", dim: 288}}
     timeout: 900
 
+  - id: play-default-committed
+    group: play
+    gpu: true
+    description: play with no --checkpoint loads the latest committed model and leaves models/ untouched
+    cmd: >-
+      sha256sum models/*/exported/* models/*/model_*.pt > {run}/models.sha256
+      && {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
+      --trace_out {run}/isaac_default.npz --trace_steps 50
+      && sha256sum --quiet -c {run}/models.sha256
+    expect: {contains: ['Playing checkpoint: .*/models/', 'Output directory: .*/logs/play/']}
+    timeout: 900
+
+  - id: play-manual-no-command-file
+    group: play
+    gpu: true
+    needs: [train-single]
+    description: --manual_commands steps safely before the slider has written any command (fresh container)
+    cmd: >-
+      {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless --manual_commands
+      --command_file {run}/never_written.json --checkpoint logs/rsl_rl/healthcheck_single/run_single/model_3.pt
+      --trace_out {run}/isaac_no_file.npz --trace_steps 60
+    expect: {contains: ['trace: wrote 60 steps']}
+    allow_traceback: true
+    timeout: 900
+
+  - id: play-missing-run
+    group: play
+    gpu: true
+    description: asking for a local run that does not exist fails with a readable error and a non-zero exit code
+    cmd: >-
+      {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
+      --checkpoint logs --experiment_name healthcheck_never_trained
+    expect: {rc: nonzero, contains: ['\[ERROR\] no checkpoint', 'Committed models']}
+    timeout: 900
+
+  - id: play-older-model
+    group: play
+    gpu: true
+    description: a model with another input layout plays; play rebuilds the observations and gains from its params/env.yaml
+    cmd: >-
+      sha256sum models/*/exported/* models/*/model_*.pt > {run}/models.sha256
+      && {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
+      --checkpoint models/11_18_26_iter4_realistic --trace_out {run}/isaac_older.npz --trace_steps 100
+      && sha256sum --quiet -c {run}/models.sha256
+    expect: {contains: ['47 actor / 50 critic', 'trace: wrote 100 steps']}
+    timeout: 900
+
+  - id: play-deploy-profile
+    group: play
+    gpu: true
+    description: --deploy_profile plays the model the profile points at, with that model's input layout
+    cmd: >-
+      {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
+      --deploy_profile go2_locomotion --trace_out {run}/isaac_profile.npz --trace_steps 50
+    expect: {contains: ['Playing checkpoint: .*iter4_realistic', 'kp/kd 40/0.8', 'trace: wrote 50 steps']}
+    timeout: 900
+
+  - id: play-refused-model
+    group: play
+    gpu: true
+    description: a model trained on the old robot setup is refused with one line and a non-zero exit code
+    cmd: >-
+      {py} src/play/play.py --task Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
+      --checkpoint models/9_10_26_vanilla
+    expect: {rc: nonzero, contains: ['\[ERROR\] this model cannot be played.*base_legs']}
+    timeout: 900
+
   - id: play-trace-scenario
     group: play
     gpu: true

@@ -279,8 +279,8 @@ Reward terms, the observation layout and the PPO settings are defined in code, n
 ### 3. Play and evaluate a policy in Isaac Sim
 
 > **tmux pane:** go to the `play` window. `play.py` is already typed in with `--manual_commands` (a slider window for
-> velocity, pitch, lean and height) and `--live_plot` (graphs). Add `--checkpoint <path>` before pressing Enter to pick
-> a policy. The panes beside it show the live dashboard and its viewer.
+> velocity, pitch, lean and height), `--live_plot` (graphs) and `--checkpoint` set to the latest committed model. Edit
+> that value before pressing Enter to play something else. The panes beside it show the live dashboard and its viewer.
 
 Watch a checkpoint, with a slider window to command velocity, pitch, lean and height:
 
@@ -289,8 +289,45 @@ isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 \
   --checkpoint models/11_24_26_obs_stacking_with_height/model_24999.pt --manual_commands --live_plot
 ```
 
-`play.py` also writes `exported/policy.pt` and `policy.onnx` next to the checkpoint it loads; `git checkout` them
-afterwards if you pointed it at a committed `models/` checkpoint.
+Which checkpoint is loaded (`play.py` and `eval_velocity_tracking.py`, see
+[`model_paths.py`](src/common/model_paths.py)):
+
+| `--checkpoint` / flag | Loads |
+|---|---|
+| omitted, or `latest` | the newest committed model under `models/` |
+| `--deploy_profile <name>` without `--checkpoint` | the model that [deploy profile](src/deploy/profiles/) points at |
+| a `model_<N>.pt` file | that file |
+| a folder (`models/<name>`, a run, or an experiment) | its highest checkpoint (newest run for an experiment) |
+| `logs`, `--load_run <run>` or `--experiment_name <name>` | the newest matching run under `logs/rsl_rl/` |
+
+`play.py` also exports `policy.pt` and `policy.onnx`. For a committed model they go to `logs/play/<name>/exported/`, so
+`models/` is never modified; for any other checkpoint they go to `exported/` next to it.
+
+**The input layer follows the model.** Training saves the settings of every run in `params/env.yaml` beside its
+checkpoints. Before creating the environment, play and eval read it and set the observation terms and their order, the
+number of stacked frames, the command width, the joint-velocity filter, the joint gains (kp/kd) and the action scale to
+match ([`policy_interface.py`](src/play/policy_interface.py)), and print what they changed. Terrain and the other play
+settings stay as they are.
+
+```bash
+isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 --deploy_profile go2_locomotion --manual_commands
+```
+
+| Model under `models/` | Policy inputs | Plays in Isaac |
+|---|---|---|
+| `11_24_26_obs_stacking_with_height` | 288 (48 x 6 frames) | yes |
+| `11_18_26_iter4_realistic`, `11_04_26_kp40_curriculum` | 47 | yes |
+| `10_14_26_real_hardware_parity_tested` | 50 | yes |
+| `9_10_26_vanilla`, `9_13_26_pitch_lean_height_weights_experimental` | 51, 52 | no, old robot setup |
+
+- The model's saved settings win. A deploy profile that disagrees with them only produces a warning.
+- A Hydra override on the command line (for example `env.scene.robot.actuators.hip_thigh.damping=1.0`) wins over the
+  saved value.
+- Models without a height command ignore the commanded height.
+- A checkpoint copied away from its `params/` folder is played with the current config, and stops with a one-line error
+  if its input size does not fit.
+- The eval also gives MuJoCo the saved settings (written to `mujoco_config.yaml` in the output folder), unless you pass
+  `--mujoco_config`.
 
 To compare Isaac and MuJoCo tracking for a checkpoint on a seeded random command schedule, use the sim2sim eval in
 step 4 (`run_sim2sim_eval.sh`).
@@ -551,8 +588,11 @@ For VS Code, run the workspace task `setup_python_env` to improve Pylance resolu
 - **Files in `src/` owned by root after using the container.** The container runs as root against the bind mount.
   Fix with `sudo chown -R "$USER:$USER" src/`.
 - **Missing arm payload / asset errors.** See the USD asset section of [`docker/README.md`](docker/README.md).
-- **`play.py` modified a committed model's `exported/` files.** It re-exports next to the checkpoint it loads;
-  `git checkout -- models/` restores them.
+- **`play.py` cannot find a run you trained.** It plays the latest committed model unless asked for a local one: pass
+  `--checkpoint logs`, adding `--experiment_name <name>` for a profile with its own experiment folder (a weak GPU
+  trains into `go2_obs_stacking_with_height_single_phase`).
+- **"this model cannot be played in the current environment".** It was trained with a robot or observation setup the
+  code no longer has; the message names the difference. Run it from the commit it was trained with.
 - **A trained stacked policy fails with "not divisible by history_length".** The deploy profile's `history_length`
   must match the policy (6 for the stacked one, 1 otherwise); use `--deploy_profile` so they travel together.
 

@@ -32,15 +32,18 @@ robot as either sim gets" baseline, not an adversarial worst case.
 Usage (inside the container):
     isaaclab -p src/play/eval_velocity_tracking.py --headless
     isaaclab -p src/play/eval_velocity_tracking.py --headless --checkpoint path/to/model_N.pt
+    isaaclab -p src/play/eval_velocity_tracking.py --headless --deploy_profile go2_locomotion
 
-With no --checkpoint, resolves the latest run/checkpoint the same way play.py's own `--resume` does (RSL-RL's
-`get_checkpoint_path` with the default `load_run: '.*'` / `load_checkpoint: 'model_.*.pt'` -- most recently
-modified run folder, highest-iteration checkpoint in it), so no separate "find the latest" logic is needed.
+Both simulators use the observation layout, gains and action scale saved with the model (src/play/policy_interface.py).
+
+With no --checkpoint, evaluates the latest committed model under `models/`; `--checkpoint logs` (or --load_run /
+--experiment_name) evaluates a local run instead. The rules are in src/common/model_paths.py, shared with play.py.
 """
 
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import glob
 import os
 import sys
 
@@ -50,6 +53,8 @@ from isaaclab.app import AppLauncher
 # cli_args lives in src/common (shared by training, play and eval)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common"))
 import cli_args  # isort: skip
+import model_paths  # isort: skip
+import policy_interface  # isort: skip
 
 parser = argparse.ArgumentParser(description="Compare Isaac vs MuJoCo velocity tracking for one checkpoint.")
 parser.add_argument(
@@ -60,9 +65,15 @@ parser.add_argument(
 )
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment.")
 parser.add_argument(
-    "--mujoco_config", type=str, default="src/deploy/profiles/go2_locomotion.yaml",
-    help="deploy/ config the MuJoCo side reads joint order/kp/kd/action_scale from (NOT the policy path -- "
-    "this script always points MuJoCo at the same exported checkpoint Isaac just loaded).",
+    "--mujoco_config", type=str, default=None,
+    help="deploy/ profile the MuJoCo side reads joint order/kp/kd/history length from (NOT the policy path -- "
+    "this script always points MuJoCo at the same exported checkpoint Isaac just loaded). Default: a profile with "
+    "the settings the model was trained with, written to the output directory.",
+)
+parser.add_argument(
+    "--deploy_profile", type=str, default=None,
+    help="A src/deploy/profiles/ name or YAML path: evaluate the model it points at (unless --checkpoint or a logs "
+    "flag selects another) and report where its settings differ from what that model was trained with.",
 )
 parser.add_argument(
     "--real_obs_log", type=str, default=None,
@@ -84,6 +95,7 @@ simulation_app = app_launcher.app
 
 import numpy as np
 import torch
+import yaml
 from rsl_rl.runners import OnPolicyRunner
 
 import gymnasium as gym
@@ -93,7 +105,6 @@ from isaaclab.envs import DirectMARLEnv, DirectRLEnvCfg, DirectMARLEnvCfg, Manag
 from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper, export_policy_as_jit
 
 import isaaclab_tasks  # noqa: F401
-from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import quadruped_go2_locomotion  # noqa: F401
@@ -164,6 +175,44 @@ def run_isaac(env, policy, dt: float) -> tuple[dict[str, dict[str, float]], dict
         results[seg.name] = {k: _rms(v) for k, v in errs.items()}
         mean_joint_pos[seg.name] = np.mean(joint_pos_samples, axis=0)
     return results, mean_joint_pos
+
+
+def auto_mujoco_config(checkpoint: str, policy_path: str) -> str:
+    """The deploy profile of the committed model; for any other checkpoint the only one whose layout fits it."""
+    profile = model_paths.deploy_profile_for(checkpoint)
+    if profile:
+        return profile
+    profiles = sorted(glob.glob(os.path.join(model_paths.REPO_ROOT, "src", "deploy", "profiles", "*.yaml")))
+    fitting = []
+    for candidate in profiles:
+        try:
+            s2s.load_policy(policy_path, s2s.load_sim_config(candidate, policy_path).history_length)
+        except ValueError:
+            continue
+        fitting.append(candidate)
+    if len(fitting) != 1:
+        policy_interface.exit_with_error(
+            f"cannot pick a deploy profile for this policy (fits: {fitting}); pass --mujoco_config"
+        )
+    return fitting[0]
+
+
+def trained_mujoco_config(interface, base_profile: str | None, policy_path: str, output_dir: str) -> str:
+    """Write the deploy profile MuJoCo should read: ``base_profile`` (joint order, pose, timing) with the history,
+    gains, filter and action scale the model was trained with."""
+    if base_profile is None:
+        profiles = os.path.join(model_paths.REPO_ROOT, "src", "deploy", "profiles", "*.yaml")
+        base_profile = sorted(glob.glob(profiles))[0]
+    with open(base_profile) as f:
+        config = policy_interface.with_model_settings(yaml.safe_load(f), interface)
+    config["policy_path"] = policy_path
+    path = os.path.join(output_dir, "mujoco_config.yaml")
+    os.makedirs(output_dir, exist_ok=True)
+    with open(path, "w") as f:
+        f.write(f"# Written by eval_velocity_tracking.py from {os.path.basename(base_profile)} and the model's "
+                "params/env.yaml.\n")
+        yaml.safe_dump(config, f, sort_keys=False)
+    return path
 
 
 def run_mujoco(policy_path: str, config_path: str) -> tuple[dict[str, dict[str, float]], dict[str, np.ndarray]]:
@@ -321,18 +370,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.events.reset_base.params["velocity_range"] = {k: (0.0, 0.0) for k in ("x", "y", "z", "roll", "pitch", "yaw")}
     env_cfg.events.reset_robot_joints.params["position_range"] = (1.0, 1.0)
 
-    log_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", agent_cfg.experiment_name))
-    print(f"[INFO] Loading experiment from directory: {log_root_path}")
-    if args_cli.checkpoint:
-        resume_path = args_cli.checkpoint
-    else:
-        resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
-    env_cfg.log_dir = os.path.dirname(resume_path)
+    resume_path = model_paths.resolve_from_cli(args_cli, agent_cfg, hydra_args)
+    env_cfg.log_dir = model_paths.output_dir(resume_path)  # never inside models/
+
+    # input layer, gains and action scale as the model was trained (params/env.yaml beside it)
+    profile = model_paths.deploy_profile_path(args_cli.deploy_profile) if args_cli.deploy_profile else None
+    interface = policy_interface.configure(resume_path, env_cfg, agent_cfg, hydra_args, deploy_profile=profile)
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode=None)
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    mismatch = policy_interface.dimension_error(
+        resume_path, env.unwrapped.observation_manager.group_obs_dim, agent_cfg.to_dict()["obs_groups"]
+    )
+    if mismatch:
+        policy_interface.exit_with_error(mismatch)
 
     print(f"[INFO] Loading checkpoint: {resume_path}")
     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
@@ -355,13 +408,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     isaac_results, isaac_joint_pos = run_isaac(env, policy, dt)
     env.close()
 
-    print(f"[INFO] Running the same {len(SEGMENTS)} segments on MuJoCo...")
-    mujoco_results, mujoco_joint_pos = run_mujoco(exported_policy_path, args_cli.mujoco_config)
+    mujoco_config = args_cli.mujoco_config
+    if mujoco_config and interface:
+        for line in policy_interface.deploy_differences(interface, mujoco_config):
+            print(f"[WARN] --mujoco_config differs from the model: {line}")
+    elif interface:
+        base = profile or model_paths.deploy_profile_for(resume_path)
+        mujoco_config = trained_mujoco_config(interface, base, exported_policy_path, env_cfg.log_dir)
+    elif not mujoco_config:
+        mujoco_config = auto_mujoco_config(resume_path, exported_policy_path)
+    print(f"[INFO] Running the same {len(SEGMENTS)} segments on MuJoCo with {mujoco_config}...")
+    mujoco_results, mujoco_joint_pos = run_mujoco(exported_policy_path, mujoco_config)
 
     print_report(isaac_results, mujoco_results, resume_path)
 
     if args_cli.real_obs_log:
-        mujoco_cfg = s2s.load_sim_config(args_cli.mujoco_config, exported_policy_path)
+        mujoco_cfg = s2s.load_sim_config(mujoco_config, exported_policy_path)
         sdk_to_isaac, _ = s2s.deploy_real.build_joint_index_maps(mujoco_cfg)
         real = load_real_standing_state(args_cli.real_obs_log, mujoco_cfg, sdk_to_isaac)
         print_real_vs_sim_pose_report(

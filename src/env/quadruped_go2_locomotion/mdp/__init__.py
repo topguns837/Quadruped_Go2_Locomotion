@@ -15,6 +15,9 @@ from .events import *  # noqa: F401, F403
 # Joint position action with random control latency (see mdp/actions.py)
 from .actions import DelayedJointPositionActionCfg  # noqa: F401
 
+# Command slice for policies trained before the height command (used by play / eval)
+from .observations import commands_head  # noqa: F401
+
 # Extended command terms with pitch (lean) support
 from .commands import (
     UniformVelocityCommandCfgWithPitch,
