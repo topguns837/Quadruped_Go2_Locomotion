@@ -21,13 +21,14 @@
 !/src/env/quadruped_go2_locomotion/resources/go2withArm/go2withOpenXstatic.usd
 
 # Second deliberate exception, for the same reason: go2withOpenXstatic.usd carries a PAYLOAD to
-# '../openManipulator/open_manipulator_x_static.usd' -- note the `.usd` extension. Only the `.usda` sibling was
-# ever committed (it predates the ignore rules above, which is why it is tracked at all), so on a fresh clone
-# that payload could not resolve, the arm loaded as an empty prim, and env creation died in the arm contact
-# sensor with "could not find any bodies with contact reporter API". The file below is ASCII-identical to
-# open_manipulator_x_static.usda; USD's `.usd` extension auto-detects ASCII vs crate, so one file satisfies the
-# payload. Keep the two in sync, or repoint the payload inside go2withOpenXstatic.usd at the `.usda` instead.
+# '../openManipulator/open_manipulator_x_static.usd'. Without that file the arm loads as an empty prim and env
+# creation dies in the arm contact sensor with "could not find any bodies with contact reporter API". It is an
+# ASCII layer; USD's `.usd` extension auto-detects ASCII vs crate.
 !/src/env/quadruped_go2_locomotion/resources/openManipulator/open_manipulator_x_static.usd
+
+# And the four layers that arm file references. Without these exceptions `**/*.usda` silently drops them when they
+# are moved (it happened in the src/ reorganisation), and a fresh clone cannot build the environment.
+!/src/env/quadruped_go2_locomotion/resources/openManipulator/configuration/*.usda
 
 # Python
 .DS_Store
