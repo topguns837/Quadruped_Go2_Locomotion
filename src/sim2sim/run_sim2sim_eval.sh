@@ -54,8 +54,13 @@ done
 
 # The Isaac half must build the environment the checkpoint trained in (history length, command width, gains); play.py takes
 # Hydra overrides, and only the architecture subset applies (its PLAY config disables the events/rewards a profile tunes).
+# A depth profile also names its task; without a profile the run is blind.
 ARCH_ARGS=()
+PLAY_TASK="Quadruped-Locomotion-Go2-Play"
 if [ -n "$PROFILE" ]; then
+  TASK_LINE="$("$PYTHON_SH" src/training/train_profile.py --profile "$PROFILE" --print_task)" \
+    || die "could not resolve the task of profile '$PROFILE'"
+  PLAY_TASK="$TASK_LINE-Play"
   ARCH_LINE="$("$PYTHON_SH" src/training/train_profile.py --profile "$PROFILE" --print_overrides --arch_only)" \
     || die "could not resolve the architecture of profile '$PROFILE'"
   read -r -a ARCH_ARGS <<< "$ARCH_LINE"
@@ -66,7 +71,7 @@ echo "[eval] checkpoint=$CKPT  seeds=[$SEEDS]  segments=$SEGMENTS x ${SEGMENT_S}
 for S in $SEEDS; do
   SCEN="$OUT/seed$S.yaml"
   if [ "$DRY" -eq 1 ]; then
-    echo "[dry-run] seed $S: $ISAACLAB_SH -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 --headless" \
+    echo "[dry-run] seed $S: $ISAACLAB_SH -p src/play/play.py --task=$PLAY_TASK --num_envs 1 --headless" \
       "--checkpoint $CKPT --scenario $SCEN --trace_out $OUT/seed${S}_isaac.npz --trace_deterministic_reset ${ARCH_ARGS[*]:-}"
     echo "[dry-run] seed $S: $PYTHON_SH src/sim2sim/sim2sim_mujoco.py --headless ${CONFIG:+--config $CONFIG} --policy $POLICY --scenario $SCEN"
     continue
@@ -77,7 +82,7 @@ for S in $SEEDS; do
   if [ "$SKIP_ISAAC" -eq 0 ]; then
     echo "[eval] seed $S: Isaac Sim"
     HL="--headless"; [ "$GUI" -eq 1 ] && HL=""
-    "$ISAACLAB_SH" -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 $HL \
+    "$ISAACLAB_SH" -p src/play/play.py --task=$PLAY_TASK --num_envs 1 $HL \
       --checkpoint "$CKPT" --scenario "$SCEN" --trace_out "$OUT/seed${S}_isaac.npz" --trace_deterministic_reset \
       "${ARCH_ARGS[@]}" > "$OUT/seed${S}_isaac.log" 2>&1 || die "Isaac run failed for seed $S (see $OUT/seed${S}_isaac.log)"
   fi

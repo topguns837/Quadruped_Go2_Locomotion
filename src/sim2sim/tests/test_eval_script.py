@@ -69,3 +69,22 @@ def test_an_unknown_profile_fails_before_anything_runs(tmp_path):
 def test_help_mentions_the_new_options(flag):
     out = subprocess.run(["bash", SCRIPT, "--help"], cwd=REPO, capture_output=True, text=True).stdout
     assert "--profile" in out and flag in out
+
+
+@pytest.mark.parametrize("args", [(), ("--profile", "iter4_realistic")])
+def test_a_blind_run_uses_the_blind_play_task(tmp_path, args):
+    done = _run(tmp_path, *args)
+    assert "--task=Quadruped-Locomotion-Go2-Play " in _play_line(done.stdout)
+
+
+def test_a_depth_profile_uses_the_vision_play_task_and_its_camera(tmp_path):
+    profile = tmp_path / "depth.yaml"
+    profile.write_text(
+        "experiment_name: e\nrun_dir: r\nnum_phases: 1\nperception: {sensor: d435_front}\n"
+        "phases: [{name: a, iterations: 1}]\n"
+    )
+    done = _run(tmp_path, "--profile", str(profile))
+    assert done.returncode == 0, done.stderr
+    play = _play_line(done.stdout)
+    assert "--task=Quadruped-Locomotion-Go2-Rough-Vision-Play " in play
+    assert "env.depth.mount.pitch_deg=23.0" in play
