@@ -18,10 +18,14 @@ This module is PURE Python (no torch / Isaac Sim imports) so it can be unit-test
 runs them in sequence -- reusing all of train_batched.sh's batched-resume, curriculum save/restore and
 memory-release machinery.
 
-Scope (by design): overrides may only target Hydra-reachable fields on ``env.*`` / ``agent.*``. Module-level
-constants baked into the actuator/observation config at class-definition time -- kp, kd, JOINT_ARMATURE,
-PHYSX_JOINT_SPEED_LIMIT and the observation history length -- are NOT per-phase here; a profile that tries to set
-one fails fast (see ``_BAKED_IN_SEGMENTS``).
+Scope (by design): overrides may only target Hydra-reachable fields on ``env.*`` / ``agent.*``. The profile IS the
+training configuration, so it can set the network's input (``env.observations.{policy,critic}.history_length``, the
+command width and the joint-velocity noise/filter) and the actuator gains
+(``env.scene.robot.actuators.{hip_thigh,calves}.{stiffness,damping}``); the code resolves them when training starts.
+A few values stay fixed because deploy safety and hardware parity depend on them (actuator limits and armature, the
+PhysX speed limit, the flat observation layout deploy mirrors); a profile that tries to set one fails fast (see
+``_FIXED_SEGMENTS``). Two consistency rules catch half-set architectures: history_length on both observation groups,
+and each gain on both actuator groups.
 """
 
 from __future__ import annotations
@@ -55,21 +59,34 @@ DEFAULT_DASHBOARD_OUTPUT = "/tmp/dashboard.png"
 # Override heads that Hydra can reach on this task's configs.
 _ALLOWED_HEADS = {"env", "agent"}
 
-# Path segments that identify a value BAKED INTO the Python config at class-definition time (not Hydra-reachable,
-# or changing it silently desyncs training from deploy). A profile may not target any of these. Note "armature"
-# is the ACTUATOR armature; the domain-randomisation range lives under env.events.joint_armature.params.
+# Path segments that identify a value a profile may NOT set: deploy safety limits and hardware parity depend on them
+# (the actuator limits, the actuator armature, the PhysX joint-speed clamp), the flat observation layout is what deploy and
+# sim2sim mirror, and bare kp/kd do not exist on the config (the real keys are actuators.<group>.stiffness / damping).
+# Note "armature" is the ACTUATOR constant; the domain-randomisation range lives under env.events.joint_armature.params.
 # armature_distribution_params (segments "joint_armature" / "armature_distribution_params"), which is allowed.
-_BAKED_IN_SEGMENTS = {
-    "actuators",
-    "stiffness",
-    "damping",
-    "armature",
+_FIXED_SEGMENTS = {
     "effort_limit",
+    "saturation_effort",
+    "velocity_limit",
+    "velocity_limit_sim",
+    "armature",
     "kp",
     "kd",
-    "history_length",
     "flatten_history_dim",
 }
+
+# What defines the network's input and the actuator model: the "architecture" a checkpoint is tied to.
+_ARCH_PREFIXES = (
+    "env.observations.",
+    "env.scene.robot.actuators.",
+    "env.commands.base_velocity.ranges.height",
+)
+# Training-time randomisation that also sits under env.observations: NOT architecture. play / sim2sim evaluate without
+# observation noise (the PLAY config zeroes it), so forwarding it would switch it back on.
+_ARCH_EXCLUDE_SEGMENTS = {"noise_amp", "noise"}
+_HISTORY_KEYS = ("env.observations.policy.history_length", "env.observations.critic.history_length")
+_ACTUATOR_GROUPS = ("hip_thigh", "calves")
+_GAIN_FIELDS = ("stiffness", "damping")
 
 
 class ProfileError(ValueError):
@@ -170,6 +187,9 @@ def load_profile(path: str) -> TrainingProfile:
     for src, ov in [("<global>", profile.overrides)] + [(p.name, p.overrides) for p in profile.phases]:
         for dotted in _flatten_map(ov):
             _check_override_path(path, src, dotted)
+    for i, phase in enumerate(profile.phases):
+        _check_architecture(path, phase.name, effective_overrides(profile, i))
+    _check_architecture_is_constant(path, profile)
     return profile
 
 
@@ -220,13 +240,49 @@ def _check_override_path(path: str, src: str, dotted: str) -> None:
             f"{path}: override '{dotted}' in phase {src} must start with 'env.' or 'agent.' "
             f"(scene.num_envs is set with --num_envs; other heads are not Hydra-reachable here)"
         )
-    baked = _BAKED_IN_SEGMENTS.intersection(segments)
-    if baked:
+    fixed = _FIXED_SEGMENTS.intersection(segments)
+    if fixed:
         raise ProfileError(
-            f"{path}: override '{dotted}' in phase {src} targets a baked-in constant {sorted(baked)} "
-            f"(kp/kd/armature/effort/obs-history are defined in Python, not per-phase overridable -- see "
-            f"src/training/train_profile.py module docstring)"
+            f"{path}: override '{dotted}' in phase {src} targets {sorted(fixed)}, which a profile may not set "
+            f"(actuator limits/armature, the PhysX speed limit and the flat observation layout are fixed for deploy "
+            f"safety and hardware parity; set gains with actuators.<group>.stiffness / damping)"
         )
+
+
+def _check_architecture_is_constant(path: str, profile: TrainingProfile) -> None:
+    """Phases chain by resume from the previous phase's checkpoint, so every phase must have the same network input and
+    actuator model as the first; one that differs would load weights of the wrong shape or train at other gains."""
+    first = arch_overrides(profile, 0)
+    for i in range(1, len(profile.phases)):
+        arch = arch_overrides(profile, i)
+        if arch != first:
+            diff = sorted(k for k in set(first) | set(arch) if first.get(k) != arch.get(k))
+            raise ProfileError(
+                f"{path}: phase '{profile.phases[i].name}' changes the architecture from phase "
+                f"'{profile.phases[0].name}': {diff}. Phases resume from each other's checkpoint, so history_length, "
+                f"command_dim, the filter cutoff and the actuator gains must be the same in every phase"
+            )
+
+
+def _check_architecture(path: str, name: str, effective: dict[str, Any]) -> None:
+    """A half-set architecture is a mistake: the two observation groups share one history window, and the two actuator
+    groups share one nominal gain (the PD-gain randomisation scales a single value)."""
+    hist = [k for k in _HISTORY_KEYS if k in effective]
+    if hist and len(hist) != len(_HISTORY_KEYS):
+        missing = [k for k in _HISTORY_KEYS if k not in effective]
+        raise ProfileError(
+            f"{path}: phase '{name}' sets {hist[0]} but not {missing[0]}; history_length must be set on both the "
+            f"policy and the critic observation group"
+        )
+    for gain in _GAIN_FIELDS:
+        keys = {g: f"env.scene.robot.actuators.{g}.{gain}" for g in _ACTUATOR_GROUPS}
+        have = [g for g, k in keys.items() if k in effective]
+        if have and len(have) != len(_ACTUATOR_GROUPS):
+            missing = [g for g in _ACTUATOR_GROUPS if g not in have]
+            raise ProfileError(
+                f"{path}: phase '{name}' sets {gain} for {have[0]} but not {missing[0]}; set it on both actuator "
+                f"groups ({' and '.join(_ACTUATOR_GROUPS)}) so the legs share one nominal gain"
+            )
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -267,6 +323,31 @@ def flatten_overrides(d: dict[str, Any]) -> list[str]:
 # Command assembly
 # ----------------------------------------------------------------------------------------------------------------
 
+def effective_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
+    """The flat ``{dotted.key: value}`` overrides a phase runs with: the profile's global overrides, then the phase's own
+    (the phase wins). Values are the raw YAML values."""
+    merged = _flatten_map(profile.overrides)
+    merged.update(_flatten_map(profile.phases[phase_idx].overrides))
+    return merged
+
+
+def format_overrides(overrides: dict[str, Any]) -> list[str]:
+    """Hydra ``key=value`` arguments, sorted by key."""
+    return sorted(f"{k}={_format_value(v)}" for k, v in overrides.items())
+
+
+def arch_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
+    """The subset of a phase's overrides that fixes the network input and the actuator model (observations, actuator
+    gains, the pinned height command, the filter cutoff). These are what a checkpoint is tied to, and the only ones that
+    also make sense for play / sim2sim, whose env configs disable the events and rewards a training run overrides.
+    Training-time observation noise is excluded: those evaluations run noise-free (the PLAY config zeroes it)."""
+    return {
+        k: v
+        for k, v in effective_overrides(profile, phase_idx).items()
+        if k.startswith(_ARCH_PREFIXES) and not _ARCH_EXCLUDE_SEGMENTS.intersection(k.split("."))
+    }
+
+
 def phase_boundaries(profile: TrainingProfile) -> list[tuple[int, int]]:
     """Cumulative (start, end) iteration counts per phase: phase k resumes at the previous end."""
     out: list[tuple[int, int]] = []
@@ -303,9 +384,7 @@ def build_batched_command(
     num_envs = _first_not_none(cli_num_envs, phase.num_envs, profile.num_envs)
     seed = _first_not_none(cli_seed, phase.seed, profile.seed)
 
-    merged = _flatten_map(profile.overrides)
-    merged.update(_flatten_map(phase.overrides))  # phase wins over global
-    phase_args = sorted(f"{k}={_format_value(v)}" for k, v in merged.items())
+    phase_args = format_overrides(effective_overrides(profile, phase_idx))
 
     argv = [
         "bash", TRAIN_BATCHED,
@@ -420,6 +499,13 @@ def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--profile", required=True, help="Profile name (src/training/profiles/<name>.yaml) or a path.")
     parser.add_argument("--dry_run", action="store_true", help="Print the resolved per-phase commands; launch nothing.")
+    parser.add_argument("--print_overrides", action="store_true",
+                        help="Print one phase's Hydra overrides on a single line (nothing else) for other tools, e.g. "
+                             "play.py / run_sim2sim_eval.sh, then exit. Phase: --phase (default the last).")
+    parser.add_argument("--phase", type=int, default=None, help="With --print_overrides: 1-based phase (default: last).")
+    parser.add_argument("--arch_only", action="store_true",
+                        help="With --print_overrides: only the architecture subset (observations, actuator gains, pinned "
+                             "height), which is all play / sim2sim can apply (their configs disable the events/rewards).")
     parser.add_argument("--start_phase", type=int, default=1, help="1-based phase to start at (resume a run).")
     parser.add_argument("--only_phase", type=int, default=None, help="1-based phase to run alone.")
     parser.add_argument("--num_phases", type=int, default=None,
@@ -459,6 +545,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = args._parser
     profile = load_profile(resolve_profile_path(args.profile))
     n = profile.num_phases
+    if args.print_overrides:
+        idx = (args.phase - 1) if args.phase is not None else n - 1
+        if not 0 <= idx < n:
+            parser.error(f"--phase must be between 1 and the profile's num_phases ({n}), got {args.phase}")
+        chosen = arch_overrides(profile, idx) if args.arch_only else effective_overrides(profile, idx)
+        print(" ".join(format_overrides(chosen)))
+        return 0
     if args.num_phases is not None:
         if not 1 <= args.num_phases <= n:
             parser.error(f"--num_phases must be between 1 and the profile's num_phases ({n}), got {args.num_phases}")

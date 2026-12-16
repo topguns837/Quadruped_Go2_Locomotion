@@ -351,26 +351,336 @@ class Validation(unittest.TestCase):
                 overrides: {scene.num_envs: 10}
         """, msg_contains="env")
 
-    def test_override_targets_baked_in_constant(self):
-        for path in (
-            "env.actions.joint_pos.scale",  # not a baked constant -> allowed; sanity only, not asserted here
+    def test_override_targets_a_value_that_must_stay_fixed(self):
+        # What is still not per-profile: the actuator limits / armature / sim speed limit (deploy safety and hardware
+        # parity depend on them), the flat obs layout deploy mirrors, and kp/kd as bare names (the real keys are
+        # actuators.<group>.stiffness / damping). Each message must name the offending key.
+        for bad_path, key in (
+            ("env.sim.kp", "kp"),
+            ("env.sim.kd", "kd"),
+            ("env.scene.robot.actuators.hip_thigh.effort_limit", "effort_limit"),
+            ("env.scene.robot.actuators.hip_thigh.saturation_effort", "saturation_effort"),
+            ("env.scene.robot.actuators.calves.velocity_limit_sim", "velocity_limit_sim"),
+            ("env.scene.robot.actuators.calves.armature", "armature"),
+            ("env.observations.policy.flatten_history_dim", "flatten_history_dim"),
         ):
-            pass
-        # kp/kd/armature/history_length are baked-in: must be rejected with a pointer
-        for bad_path in (
-            "env.sim.kp",
-            "env.actuators.base_legs.stiffness",
-            "env.observations.policy.history_length",
+            with self.subTest(bad_path=bad_path):
+                self._bad(f"""
+                    experiment_name: e
+                    run_dir: r
+                    phases:
+                      - name: a
+                        iterations: 10
+                        batched: false
+                        overrides: {{{bad_path}: 1.0}}
+                """, msg_contains=key)
+
+    def test_the_domain_randomisation_armature_range_is_still_allowed(self):
+        # "armature" the ACTUATOR constant is fixed; the DR band under events.joint_armature is a normal override
+        tp.load_profile(write_yaml("""
+            experiment_name: e
+            run_dir: r
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+                overrides: {env.events.joint_armature.params.armature_distribution_params: [0.75, 1.5]}
+        """))
+
+
+def _arch_profile(lines):
+    """Load a one-phase profile whose phase overrides are ``lines`` (each a 'dotted.key: value' string)."""
+    body = "".join(f"      {ln}\n" for ln in lines)
+    text = (
+        "experiment_name: e\nrun_dir: r\nphases:\n"
+        "  - name: a\n    iterations: 10\n    batched: false\n    overrides:\n" + body
+    )
+    path = write_yaml(text)
+    return tp.load_profile(path)
+
+
+class ArchitectureIsFixedAcrossPhases(unittest.TestCase):
+    """Phases chain by resume from the previous phase's checkpoint, so a phase that changes the network input or the
+    actuator gains would try to load weights of the wrong shape (or silently train at other gains)."""
+
+    def _profile(self, phase_b_lines):
+        body = "".join(f"          {ln}\n" for ln in phase_b_lines)
+        return write_yaml(
+            "experiment_name: e\nrun_dir: r\n"
+            "overrides:\n  env.observations.policy.history_length: 1\n  env.observations.critic.history_length: 1\n"
+            "phases:\n"
+            "  - {name: a, iterations: 10, batched: false}\n"
+            "  - name: b\n    iterations: 10\n    batched: false\n    overrides:\n" + body
+        )
+
+    def test_a_phase_may_change_rewards_and_other_non_architecture_values(self):
+        tp.load_profile(self._profile(["env.rewards.track_lin_vel_xy_exp.weight: 9.0",
+                                       "env.observations.policy.joint_vel.params.noise_amp: 0.3"]))
+
+    def test_a_phase_that_changes_the_history_length_is_rejected(self):
+        with self.assertRaises(tp.ProfileError) as cm:
+            tp.load_profile(self._profile(["env.observations.policy.history_length: 6",
+                                           "env.observations.critic.history_length: 6"]))
+        msg = str(cm.exception)
+        self.assertIn("history_length", msg)
+        self.assertIn("'b'", msg)
+
+    def test_a_phase_that_changes_a_gain_is_rejected(self):
+        with self.assertRaises(tp.ProfileError) as cm:
+            tp.load_profile(self._profile([
+                "env.scene.robot.actuators.hip_thigh.stiffness: 50.0",
+                "env.scene.robot.actuators.calves.stiffness: 50.0",
+            ]))
+        self.assertIn("stiffness", str(cm.exception))
+
+    def test_a_phase_that_only_repeats_the_architecture_is_fine(self):
+        tp.load_profile(self._profile(["env.observations.policy.history_length: 1",
+                                       "env.observations.critic.history_length: 1"]))
+
+
+class EffectiveOverrides(unittest.TestCase):
+    """The merged Hydra overrides a phase runs with: what build_batched_command emits and what the Isaac tests apply."""
+
+    PATH = None
+
+    def setUp(self):
+        self.prof = tp.load_profile(write_yaml("""
+            experiment_name: e
+            run_dir: r
+            overrides:
+              env.rewards.foot_sliding.weight: -1.0
+              env.observations.policy.joint_vel.params: {noise_amp: 1.5, cutoff_hz: 0.0}
+              env.commands.base_velocity.ranges.ang_pos_x: [-0.3, 0.3]
+              env.curriculum.difficulty.params.step: 0.05
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+              - name: b
+                iterations: 10
+                batched: false
+                overrides:
+                  env.rewards.foot_sliding.weight: -3.0
+                  env.events.push_robot.params.max_velocity: 0.5
+        """))
+
+    def test_global_overrides_apply_to_a_phase_without_its_own(self):
+        self.assertEqual(tp.effective_overrides(self.prof, 0)["env.rewards.foot_sliding.weight"], -1.0)
+
+    def test_a_phase_value_wins_over_the_global_one_and_adds_its_own(self):
+        eff = tp.effective_overrides(self.prof, 1)
+        self.assertEqual(eff["env.rewards.foot_sliding.weight"], -3.0)
+        self.assertEqual(eff["env.events.push_robot.params.max_velocity"], 0.5)
+        self.assertNotIn("env.events.push_robot.params.max_velocity", tp.effective_overrides(self.prof, 0))
+
+    def test_nested_mappings_are_flattened_to_dotted_keys(self):
+        eff = tp.effective_overrides(self.prof, 0)
+        self.assertEqual(eff["env.observations.policy.joint_vel.params.noise_amp"], 1.5)
+        self.assertEqual(eff["env.observations.policy.joint_vel.params.cutoff_hz"], 0.0)
+
+    def test_format_is_sorted_hydra_syntax(self):
+        out = tp.format_overrides(tp.effective_overrides(self.prof, 0))
+        self.assertEqual(out, sorted(out))
+        self.assertIn("env.commands.base_velocity.ranges.ang_pos_x=[-0.3,0.3]", out)
+        self.assertIn("env.observations.policy.joint_vel.params.cutoff_hz=0.0", out)
+
+    def test_the_command_carries_exactly_the_effective_overrides(self):
+        for i in (0, 1):
+            argv = tp.build_batched_command(self.prof, i)
+            self.assertEqual(argv[-len(tp.format_overrides(tp.effective_overrides(self.prof, i))):],
+                             tp.format_overrides(tp.effective_overrides(self.prof, i)))
+
+
+class PrintOverridesCli(unittest.TestCase):
+    """`train_profile.py --print_overrides` emits the Hydra arguments of a phase for other tools (play / sim2sim eval) so
+    they build the same environment the policy trained in, without launching anything."""
+
+    PATH = None
+
+    def setUp(self):
+        self.path = write_yaml("""
+            experiment_name: e
+            run_dir: r
+            overrides:
+              env.observations.policy.history_length: 1
+              env.observations.critic.history_length: 1
+              env.rewards.foot_sliding.weight: -1.0
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+              - name: b
+                iterations: 10
+                batched: false
+                overrides:
+                  env.rewards.foot_sliding.weight: -3.0
+        """)
+
+    def _run(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = tp.main(["--profile", self.path, *argv])
+        return rc, buf.getvalue()
+
+    def test_prints_every_override_of_the_last_phase_by_default(self):
+        rc, out = self._run("--print_overrides")
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.split(),
+            ["env.observations.critic.history_length=1", "env.observations.policy.history_length=1",
+             "env.rewards.foot_sliding.weight=-3.0"],
+        )
+
+    def test_a_phase_can_be_chosen(self):
+        _, out = self._run("--print_overrides", "--phase", "1")
+        self.assertIn("env.rewards.foot_sliding.weight=-1.0", out.split())
+
+    def test_arch_only_drops_rewards_and_events(self):
+        _, out = self._run("--print_overrides", "--arch_only")
+        self.assertEqual(
+            out.split(), ["env.observations.critic.history_length=1", "env.observations.policy.history_length=1"]
+        )
+
+    def test_nothing_is_launched_and_no_banner_is_printed(self):
+        _, out = self._run("--print_overrides")
+        self.assertNotIn("===", out)  # machine-readable: only arguments, one line
+
+    def test_a_phase_out_of_range_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self._run("--print_overrides", "--phase", "9")
+
+
+class ArchitectureOverrides(unittest.TestCase):
+    """The profile is the configuration: it may set the observation history and the actuator gains, and the code
+    resolves them at training time (they used to be rejected as 'baked in', so a profile could only comment them)."""
+
+    HIST = ["env.observations.policy.history_length: 1", "env.observations.critic.history_length: 1"]
+    GAINS = [
+        "env.scene.robot.actuators.hip_thigh.stiffness: 40.0",
+        "env.scene.robot.actuators.calves.stiffness: 40.0",
+        "env.scene.robot.actuators.hip_thigh.damping: 0.8",
+        "env.scene.robot.actuators.calves.damping: 0.8",
+    ]
+
+    def test_history_length_is_accepted_and_reaches_the_command(self):
+        prof = _arch_profile(self.HIST)
+        argv = tp.build_batched_command(prof, 0)
+        self.assertIn("env.observations.policy.history_length=1", argv)
+        self.assertIn("env.observations.critic.history_length=1", argv)
+
+    def test_actuator_gains_are_accepted_and_reach_the_command(self):
+        prof = _arch_profile(self.GAINS)
+        argv = tp.build_batched_command(prof, 0)
+        for group in ("hip_thigh", "calves"):
+            self.assertIn(f"env.scene.robot.actuators.{group}.stiffness=40.0", argv)
+            self.assertIn(f"env.scene.robot.actuators.{group}.damping=0.8", argv)
+
+    def test_history_must_be_set_on_both_observation_groups(self):
+        for only in ("policy", "critic"):
+            with self.subTest(only=only):
+                with self.assertRaises(tp.ProfileError) as cm:
+                    _arch_profile([f"env.observations.{only}.history_length: 1"])
+                self.assertIn("history_length", str(cm.exception))
+                self.assertIn("policy", str(cm.exception))
+                self.assertIn("critic", str(cm.exception))
+
+    def test_a_gain_must_be_set_on_both_actuator_groups(self):
+        for line in (
+            "env.scene.robot.actuators.hip_thigh.stiffness: 40.0",
+            "env.scene.robot.actuators.calves.damping: 0.8",
         ):
-            self._bad(f"""
-                experiment_name: e
-                run_dir: r
-                phases:
-                  - name: a
-                    iterations: 10
-                    batched: false
-                    overrides: {{{bad_path}: 1.0}}
-            """)
+            with self.subTest(line=line):
+                with self.assertRaises(tp.ProfileError) as cm:
+                    _arch_profile([line])
+                self.assertIn("hip_thigh", str(cm.exception))
+                self.assertIn("calves", str(cm.exception))
+
+    def test_the_two_halves_may_come_from_global_and_phase_overrides(self):
+        path = write_yaml("""
+            experiment_name: e
+            run_dir: r
+            overrides:
+              env.observations.policy.history_length: 1
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+                overrides:
+                  env.observations.critic.history_length: 1
+        """)
+        tp.load_profile(path)  # the effective config of the phase has both: no error
+
+    def test_arch_overrides_returns_only_the_architecture_subset(self):
+        path = write_yaml("""
+            experiment_name: e
+            run_dir: r
+            overrides:
+              env.rewards.foot_sliding.weight: -1.0
+              env.events.push_robot.params.max_velocity: 0.5
+              env.commands.base_velocity.rel_standing_envs: 0.2
+              env.commands.base_velocity.ranges.height: [0.337, 0.337]
+              env.observations.policy.history_length: 1
+              env.observations.critic.history_length: 1
+              env.observations.policy.velocity_commands.params.command_dim: 5
+              env.observations.policy.joint_vel.params.noise_amp: 1.5
+              env.scene.robot.actuators.hip_thigh.stiffness: 40.0
+              env.scene.robot.actuators.calves.stiffness: 40.0
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+                overrides:
+                  env.observations.policy.joint_vel.params.noise_amp: 0.9
+                  env.rewards.track_ang_vel_z_exp.weight: 3.2
+        """)
+        prof = tp.load_profile(path)
+        arch = tp.arch_overrides(prof, 0)
+        self.assertEqual(
+            arch,
+            {
+                "env.commands.base_velocity.ranges.height": [0.337, 0.337],
+                "env.observations.policy.history_length": 1,
+                "env.observations.critic.history_length": 1,
+                "env.observations.policy.velocity_commands.params.command_dim": 5,
+                # joint_vel noise_amp (1.5 globally, 0.9 in the phase) is training-time randomisation, not architecture:
+                # the PLAY config turns it off and forwarding it would turn it back on, so it is NOT in this subset
+                "env.scene.robot.actuators.hip_thigh.stiffness": 40.0,
+                "env.scene.robot.actuators.calves.stiffness": 40.0,
+            },
+        )
+
+    def test_training_noise_is_never_part_of_the_architecture(self):
+        # play / sim2sim evaluate without observation noise; the arch overrides they receive must not re-enable it
+        for name in sorted(os.listdir(PROFILES)):
+            if not name.endswith(".yaml"):
+                continue
+            prof = tp.load_profile(os.path.join(PROFILES, name))
+            for i in range(len(prof.phases)):
+                noisy = [k for k in tp.arch_overrides(prof, i) if k.endswith(".noise_amp") or ".noise" in k]
+                self.assertEqual(noisy, [], f"{name} phase {i + 1}")
+
+    def test_the_filter_cutoff_still_is_architecture(self):
+        # unlike the noise, the EMA cutoff changes what the network sees at deploy too (deploy's joint_vel_filter_hz)
+        path = write_yaml("""
+            experiment_name: e
+            run_dir: r
+            phases:
+              - name: a
+                iterations: 10
+                batched: false
+                overrides:
+                  env.observations.policy.joint_vel.params.cutoff_hz: 0.0
+                  env.observations.policy.joint_vel.params.noise_amp: 1.5
+        """)
+        arch = tp.arch_overrides(tp.load_profile(path), 0)
+        self.assertEqual(arch, {"env.observations.policy.joint_vel.params.cutoff_hz": 0.0})
+
+    def test_arch_overrides_can_be_printed_as_hydra_arguments(self):
+        prof = _arch_profile(self.HIST)
+        self.assertEqual(
+            tp.format_overrides(tp.arch_overrides(prof, 0)),
+            ["env.observations.critic.history_length=1", "env.observations.policy.history_length=1"],
+        )
 
 
 class NumPhases(unittest.TestCase):
@@ -534,6 +844,89 @@ class ShippedProfilesDryRun(unittest.TestCase):
         # the single phase must not add overrides of its own: the baseline is already the full realistic setting
         self.assertEqual(one.phases[0].overrides, two.phases[-1].overrides)
         self.assertNotEqual(one.experiment_name, two.experiment_name)
+
+
+
+PROFILES = os.path.join(os.path.dirname(__file__), "..", "profiles")
+
+
+def _shipped_arch(name, phase=-1):
+    prof = tp.load_profile(os.path.join(PROFILES, f"{name}.yaml"))
+    return tp.arch_overrides(prof, phase)
+
+
+class ShippedProfilesStateTheirArchitecture(unittest.TestCase):
+    """Each profile must say what network input and gains it trains, instead of relying on the code default."""
+
+    def test_iter4_realistic_is_single_frame_kp40(self):
+        arch = _shipped_arch("iter4_realistic")
+        self.assertIn(arch["env.observations.policy.history_length"], (0, 1))
+        self.assertEqual(arch["env.observations.critic.history_length"], arch["env.observations.policy.history_length"])
+        for group in ("hip_thigh", "calves"):
+            self.assertEqual(arch[f"env.scene.robot.actuators.{group}.stiffness"], 40.0)
+            self.assertEqual(arch[f"env.scene.robot.actuators.{group}.damping"], 0.8)
+        # 5 command columns in the observation (no height) -> 47 per frame
+        self.assertEqual(arch["env.observations.policy.velocity_commands.params.command_dim"], 5)
+        self.assertEqual(arch["env.observations.critic.velocity_commands.params.command_dim"], 5)
+        self.assertEqual(arch["env.commands.base_velocity.ranges.height"], [0.337, 0.337])
+        # no low-pass on joint velocity (the old 1.5 noise is training randomisation: see test_profile_isaac.py)
+        self.assertEqual(arch["env.observations.policy.joint_vel.params.cutoff_hz"], 0.0)
+        eff = tp.effective_overrides(tp.load_profile(os.path.join(PROFILES, "iter4_realistic.yaml")), -1)
+        self.assertEqual(eff["env.observations.policy.joint_vel.params.noise_amp"], 1.5)
+
+    def test_obs_stacking_profiles_are_six_frames_kp50(self):
+        for name in ("obs_stacking_with_height", "obs_stacking_with_height_single_phase"):
+            with self.subTest(profile=name):
+                arch = _shipped_arch(name)
+                self.assertEqual(arch["env.observations.policy.history_length"], 6)
+                self.assertEqual(arch["env.observations.critic.history_length"], 6)
+                for group in ("hip_thigh", "calves"):
+                    self.assertEqual(arch[f"env.scene.robot.actuators.{group}.stiffness"], 50.0)
+                    self.assertEqual(arch[f"env.scene.robot.actuators.{group}.damping"], 1.0)
+                self.assertEqual(arch["env.observations.policy.velocity_commands.params.command_dim"], 6)
+
+    def test_iter5_gait_yaw_keeps_the_iter4_architecture(self):
+        iter4, iter5 = _shipped_arch("iter4_realistic"), _shipped_arch("iter5_gait_yaw")
+        for key, value in iter4.items():
+            self.assertEqual(iter5.get(key), value, key)
+
+    def test_every_shipped_profile_keeps_one_architecture_through_all_phases(self):
+        for name in sorted(os.listdir(PROFILES)):
+            if name.endswith(".yaml"):
+                prof = tp.load_profile(os.path.join(PROFILES, name))
+                archs = [tp.arch_overrides(prof, i) for i in range(len(prof.phases))]
+                self.assertTrue(all(a == archs[0] for a in archs), name)
+
+    def test_iter5_third_phase_raises_the_tight_linear_tracking_weight_and_nothing_else(self):
+        prof = tp.load_profile(os.path.join(PROFILES, "iter5_gait_yaw.yaml"))
+        self.assertEqual(prof.num_phases, 3)
+        self.assertEqual([p.name for p in prof.phases], ["iter4_base", "gait_yaw", "lin_tight"])
+        self.assertEqual(tp.phase_boundaries(prof), [(0, 25000), (25000, 30000), (30000, 33000)])
+        gait, lin = tp.effective_overrides(prof, 1), tp.effective_overrides(prof, 2)
+        # phases do not inherit from each other: phase 3 must still carry every foot/yaw change of phase 2
+        changed = {k for k in set(gait) | set(lin) if gait.get(k) != lin.get(k)}
+        self.assertEqual(changed, {"env.rewards.track_lin_vel_xy_exp.weight"})
+        self.assertEqual(lin["env.rewards.track_lin_vel_xy_exp.weight"], 9.0)
+        self.assertEqual(gait["env.rewards.track_lin_vel_xy_exp.weight"], 6.0)  # phase 2 keeps iter4's weight
+        self.assertEqual(lin["env.rewards.track_lin_vel_xy_broad.weight"], 4.0)  # only the narrow band moves
+
+    def test_iter5_third_phase_is_one_command_from_the_phase_two_checkpoint(self):
+        prof = tp.load_profile(os.path.join(PROFILES, "iter5_gait_yaw.yaml"))
+        argv = tp.build_batched_command(prof, 2)
+        self.assertEqual(argv[argv.index("--total_iterations") + 1], "33000")
+        self.assertEqual(argv[argv.index("--batch_iterations") + 1], "1000")
+        self.assertIn("env.rewards.track_lin_vel_xy_exp.weight=9.0", argv)
+        self.assertIn("env.rewards.foot_swing_clearance.weight=-3.0", argv)  # phase-2 changes carried over
+
+    def test_no_shipped_profile_uses_the_removed_mass_key(self):
+        # randomize_base_mass_curriculum takes max_abs_kg; mass_distribution_params no longer exists on the config
+        stale = []
+        for name in sorted(os.listdir(PROFILES)):
+            if name.endswith(".yaml"):
+                with open(os.path.join(PROFILES, name)) as f:
+                    if "mass_distribution_params:" in f.read():
+                        stale.append(name)
+        self.assertEqual(stale, [], "profiles still using env.events.robot_mass.params.mass_distribution_params")
 
 
 if __name__ == "__main__":

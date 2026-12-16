@@ -64,5 +64,6 @@ from .diagnostics import (
     logged_joint_vel_rel,
     JointVelFiltered,
     logged_last_action,
+    commands_obs,
     logged_generated_commands,  # noqa: F401
 )

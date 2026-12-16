@@ -22,7 +22,8 @@ import torch
 from isaaclab.envs import mdp as isaaclab_mdp
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
-from .obs_filters import alpha_from_cutoff
+from .obs_filters import filter_alpha
+from .obs_math import command_obs
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -164,8 +165,8 @@ class JointVelFiltered(ManagerTermBase):
         jv = isaaclab_mdp.joint_vel_rel(env, asset_cfg)
         if noise_amp and noise_amp > 0.0:
             jv = jv + (torch.rand_like(jv) * 2.0 - 1.0) * noise_amp
-        if cutoff_hz:
-            a = alpha_from_cutoff(cutoff_hz, env.step_dt)
+        a = filter_alpha(cutoff_hz, env.step_dt)
+        if a is not None:
             if self._ema is None:
                 self._ema = jv.clone()
                 self._seeded = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
@@ -186,7 +187,15 @@ def logged_last_action(env: ManagerBasedRLEnv, action_name: str | None = None) -
     return value
 
 
-def logged_generated_commands(env: ManagerBasedRLEnv, command_name: str | None = None) -> torch.Tensor:
-    value = isaaclab_mdp.generated_commands(env, command_name)
+def commands_obs(env: ManagerBasedRLEnv, command_name: str | None = None, command_dim: int = 6) -> torch.Tensor:
+    """The command buffer as the network sees it: the first ``command_dim`` columns (6 = with the height command,
+    5 = without, as iter4). A profile selects it with ``env.observations.<group>.velocity_commands.params.command_dim``."""
+    return command_obs(isaaclab_mdp.generated_commands(env, command_name), command_dim)
+
+
+def logged_generated_commands(
+    env: ManagerBasedRLEnv, command_name: str | None = None, command_dim: int = 6
+) -> torch.Tensor:
+    value = commands_obs(env, command_name, command_dim)
     log_step(env, "obs.velocity_commands", value)
     return value

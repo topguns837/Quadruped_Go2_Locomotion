@@ -1,0 +1,212 @@
+# Training profile: iter5_gait_yaw -- FINE-TUNE of iter4_realistic to fix foot dragging and poor yaw tracking.
+#
+# Same 47-input single-frame policy, kp40/kd0.8 (stated explicitly below, resolved by the code at training time), so the result is a drop-in policy_path swap in
+# src/deploy/profiles/go2_locomotion.yaml (keep the deploy --low_pass). Phase 1 is iter4_realistic's recipe, UNCHANGED, and is
+# skipped when the run folder is seeded with iter4's model_24999 (see "How to run"). Phase 2 is the fine-tune and lists only
+# what it CHANGES from the iter4 baseline in `overrides:`.
+#
+# Why (measured on iter4, final 300 iterations of its tfevents + the sim2sim traces):
+#   yaw   : track_ang_vel_z_exp reached 24% of its maximum (linear tight term 56%); sim2sim yaw RMS 0.195 (Isaac) / 0.222
+#           (MuJoCo) vs ~0.05 for linear. Yaw carried ~17% of the tracking weight, and training only ever saw yaw as a
+#           decaying heading-controller transient (rel_heading_envs 1.0), never a sustained rate like the eval / slider.
+#   dragging: foot_lift was SATURATED at 94% of its maximum. It scores the foot-sphere centre (0.022 m on the ground)
+#           against min_height 0.03, so a foot skimming the floor already scored 0.92 -- no gradient to lift. It also paid
+#           at every command (pitch/lean-only, standing). Contact timing: moving duty 0.59 / 0.68 (Isaac / MuJoCo), median
+#           swing 120 / 100 ms, 10% / 19% of swings under 80 ms.
+#
+# Phase-2 changes (everything else stays iter4):
+#   yaw  : track_ang_vel_z_exp 1.2 -> 3.2, track_ang_vel_z_broad 0.8 -> 1.6, track_ang_vel_deficit -0.5 -> -1.0 (the
+#          obs_stacking values, which cut yaw RMS 32% Isaac / 18% MuJoCo), and rel_heading_envs 1.0 -> 0.5 so half of the moving
+#          envs hold a constant yaw rate for the whole 10 s window.
+#   feet : NEW foot_swing_clearance (-3.0): penalises feet moving fast close to the ground, gated on a commanded velocity.
+#          foot_lift repaired (min_height 0.03 -> 0.07, std 0.1 -> 0.03, weight 0.5 -> 1.0) and gated on a commanded velocity
+#          (gate_on_velocity_command true) so pitch/lean-only and standing commands never pay for lifting.
+#          foot_sliding -1.0 -> -3.0 (it logged only -0.19/s in iter4).
+#   ppo  : learning_rate 1e-3 -> 3e-4 so the first updates do not wreck a converged policy (adaptive KL takes over after).
+# NOT changed on purpose: the smoothness trio (action_jerk / joint_torque_rate / action_rate / dof_acc). iter4 stays single-frame
+# and relies on them plus the deploy low-pass against the ~25 Hz buzz.
+#
+# How to run (host: seed once, then run inside the container from the repo root):
+#   D=logs/rsl_rl/go2_kp40_iter5_gait_yaw/run_iter5_gait_yaw; S=logs/rsl_rl/go2_kp40_iter4_realistic/run_iter4_realistic
+#   mkdir -p $D && cp $S/model_24999.pt $S/curriculum_24999.pt $D/        # copy, do not move
+#   bash src/training/train.sh --profile iter5_gait_yaw --start_phase 2   # phases 2 and 3
+#   bash src/training/train.sh --profile iter5_gait_yaw --start_phase 3   # only the linear-tracking phase (needs model_29999)
+#   bash src/training/train.sh --profile iter5_gait_yaw --dry_run          # print the per-phase commands only
+# Without the seed, phase 1 would retrain iter4's 25k recipe from scratch before the fine-tune.
+#
+# ---------------------------------------------------------------------------------------------------------------
+# ARCHITECTURE -- set by the overrides below (section "network input and actuator model"), resolved by the code when
+# training starts. The code DEFAULTS are the newer obs-stacking setup (6 frames, kp50/kd1.0, 6 command columns), so this
+# profile states everything that makes iter4 a 47-input, kp40/kd0.8 policy. src/training/tests/test_profile_isaac.py checks
+# it against models/11_18_26_iter4_realistic/params/env.yaml and against the checkpoint's input width.
+# STILL FIXED (deploy safety / hardware parity, not overridable): actuator effort limits and armature (JOINT_ARMATURE
+# 0.01), PHYSX_JOINT_SPEED_LIMIT 500, the flat observation layout, hidden dims [256,512,128], elu, num_steps_per_env 24.
+# ---------------------------------------------------------------------------------------------------------------
+
+# How many training phases this profile runs. It must equal the number of entries under `phases:` below
+# (1 = a single-phase run; a profile with `num_phases: 4` needs four phase entries). `train.sh --num_phases K`
+# runs only the first K of them.
+num_phases: 3
+
+experiment_name: go2_kp40_iter5_gait_yaw
+run_dir: run_iter5_gait_yaw
+task: Quadruped-Locomotion-Go2
+num_envs: 2048
+seed: null
+
+# Live graphs while training: train_batched.sh (re)starts src/common/live_dashboard.py at the start of every batch and
+# opens feh on its PNG -- no separate tmux dashboard / viewer panes needed. CLI: --no_dashboard, --no_viewer,
+# --dashboard_output PATH override these per run.
+dashboard: true                       # run the live dashboard (writes a PNG every ~0.5 s)
+viewer: true                          # open a feh window on that PNG (needs DISPLAY + feh; else skipped)
+dashboard_output: /tmp/dashboard.png  # PNG the dashboard writes and feh shows
+
+# Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
+overrides:
+  # --- network input and actuator model: what makes this the 47-input, kp40/kd0.8 policy ---
+  # Single frame. The actor sees 47 = ang_vel 3 + gravity 3 + command 5 + joint_pos 12 + joint_vel 12 + last_action 12 and the
+  # critic 50 (adds base_lin_vel 3). history_length must be the same on both groups.
+  env.observations.policy.history_length: 1
+  env.observations.critic.history_length: 1
+  # 5 command columns in the observation (no height column), and the height command pinned to the nominal stance height so
+  # the height reward target is the fixed 0.337 m iter4 trained against.
+  env.observations.policy.velocity_commands.params.command_dim: 5
+  env.observations.critic.velocity_commands.params.command_dim: 5
+  env.commands.base_velocity.ranges.height: [0.337, 0.337]
+  # Raw joint velocity with the old adversarial noise and no EMA (cutoff_hz 0.0 = filter off; it is a float because Hydra
+  # refuses a float -> null change).
+  env.observations.policy.joint_vel.params.noise_amp: 1.5
+  env.observations.policy.joint_vel.params.cutoff_hz: 0.0
+  # PD gains: same nominal on the hip/thigh and calf groups. Deploy (go2_locomotion.yaml) must match.
+  env.scene.robot.actuators.hip_thigh.stiffness: 40.0
+  env.scene.robot.actuators.calves.stiffness: 40.0
+  env.scene.robot.actuators.hip_thigh.damping: 0.8
+  env.scene.robot.actuators.calves.damping: 0.8
+
+  # --- disturbances / domain randomisation (EventCfg); magnitudes curriculum-scaled by env.difficulty_scale ---
+  env.events.push_robot_force.params.max_force: 15.0        # N per axis at full difficulty
+  env.events.push_robot_force.params.max_torque: 2.0        # Nm at full difficulty
+  env.events.push_robot.params.max_velocity: 0.5            # m/s velocity kick
+  env.events.robot_mass.params.max_abs_kg: 2.0                                # +-kg added to base (randomize_base_mass_curriculum)
+  env.events.robot_com.params.max_xyz: [0.06, 0.05, 0.08]                     # m COM offset (x, y, z)
+  env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]  # x nominal kp (scale)
+  env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]    # x nominal kd (scale)
+  env.events.joint_armature.params.armature_distribution_params: [0.75, 1.5]  # x nominal JOINT_ARMATURE
+  env.events.joint_friction.params.friction_distribution_params: [0.0, 0.1]   # Nm absolute
+  env.events.physics_material.params.static_friction_range: [0.5, 1.2]
+  env.events.physics_material.params.dynamic_friction_range: [0.4, 1.0]
+
+  # --- difficulty curriculum (CurriculumCfg.difficulty) ---
+  env.curriculum.difficulty.params.step: 0.025
+  env.curriculum.difficulty.params.up_thresh: 0.8
+  env.curriculum.difficulty.params.down_thresh: 0.4
+  env.curriculum.difficulty.params.dwell_steps: 6000
+  env.curriculum.difficulty.params.settle_steps: 2000
+  env.curriculum.difficulty.params.min_episodes: 500
+
+  # --- reward weights (RewardsCfg) -- the full set ---
+  env.rewards.track_lin_vel_xy_exp.weight: 6.0
+  env.rewards.track_lin_vel_xy_broad.weight: 4.0
+  env.rewards.track_ang_vel_z_exp.weight: 1.2
+  env.rewards.track_ang_vel_z_broad.weight: 0.8
+  env.rewards.standing_when_commanded.weight: -4.0
+  env.rewards.track_ang_vel_deficit.weight: -0.5
+  env.rewards.track_pitch_exp.weight: 3.0
+  env.rewards.track_lean_exp.weight: 3.0
+  env.rewards.lin_vel_z_l2.weight: -2.0
+  env.rewards.ang_vel_xy_l2.weight: -0.05
+  env.rewards.dof_torques_l2.weight: -3.0e-5
+  env.rewards.dof_acc_l2.weight: -5.0e-7
+  env.rewards.action_rate_l2.weight: -0.03
+  env.rewards.dof_vel_l2.weight: -1.0e-4
+  env.rewards.action_jerk_l2.weight: -0.03
+  env.rewards.joint_torque_rate_l2.weight: -1.0e-3
+  env.rewards.is_alive.weight: 2.0
+  env.rewards.termination_penalty.weight: -750.0
+  env.rewards.undesired_contacts.weight: -1.0
+  env.rewards.undesired_contacts_arm.weight: -1.0
+  env.rewards.height_penalty.weight: -15.0
+  env.rewards.hip_crossing.weight: -0.5
+  env.rewards.foot_sliding.weight: -1.0
+  env.rewards.gait_coordination.weight: 1.0
+  env.rewards.stand_still.weight: 5.0
+  env.rewards.foot_lift.weight: 0.5
+  env.rewards.dof_pos_limits.weight: -1.0
+  env.rewards.joint_deviation.weight: -0.005
+
+  # --- commands (CommandsCfg.base_velocity) ---
+  env.commands.base_velocity.rel_standing_envs: 0.2
+  env.commands.base_velocity.resampling_time_range: [10.0, 10.0]
+  env.commands.base_velocity.rel_low_speed_envs: 0.35
+  env.commands.base_velocity.low_speed_max: 0.3
+  env.commands.base_velocity.ranges.lin_vel_x: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.lin_vel_y: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.ang_vel_z: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.ang_pos_x: [-0.3, 0.3]   # lean
+  env.commands.base_velocity.ranges.ang_pos_y: [-0.6, 0.6]   # pitch
+
+  # --- agent / PPO (rsl_rl_ppo_cfg) ---
+  agent.algorithm.learning_rate: 1.0e-3
+  agent.algorithm.gamma: 0.99
+  agent.algorithm.lam: 0.95
+  agent.algorithm.entropy_coef: 0.0075
+  agent.algorithm.clip_param: 0.2
+  agent.algorithm.value_loss_coef: 0.5
+  agent.algorithm.desired_kl: 0.01
+  agent.algorithm.num_learning_epochs: 5
+  agent.algorithm.num_mini_batches: 4
+  agent.save_interval: 100
+
+phases:
+  # Phase 1 -- iter4_realistic's clean warm-up, unchanged. Already trained: with iter4's model_24999 seeded into this run
+  # folder the batched trainer sees the target (25000) reached and skips straight to phase 2.
+  - name: iter4_base
+    iterations: 25000
+    batched: true
+    batch_iterations: 2000
+    overrides:
+      env.events.push_robot_force.params.max_force: 5.0
+      env.events.push_robot_force.params.max_torque: 1.0
+      env.curriculum.difficulty.params.step: 0.05
+
+  # Phase 2 -- the fine-tune: iterations 25000 -> 30000 at full difficulty (the curriculum is restored from
+  # curriculum_24999.pt). Baseline above (iter4) + the changes below.
+  - name: gait_yaw
+    iterations: 5000
+    batched: true
+    batch_iterations: 1000
+    overrides: &gait_yaw_overrides   # anchored so phase 3 repeats every one of these (phases do not inherit from each other)
+      # yaw tracking
+      env.rewards.track_ang_vel_z_exp.weight: 3.2
+      env.rewards.track_ang_vel_z_broad.weight: 1.6
+      env.rewards.track_ang_vel_deficit.weight: -1.0
+      env.commands.base_velocity.rel_heading_envs: 0.5   # half the moving envs hold a constant yaw rate (was all heading-driven)
+      # foot dragging
+      # Calibrated with src/sim2sim/foot_clearance.py on iter4's own traces (mean value of the term, gated, over all steps):
+      # Isaac 0.34, MuJoCo 0.48. -3.0 therefore costs ~1.0/s in Isaac (~1.4/s in MuJoCo) at the start of the fine-tune, about
+      # 10% of the ~10/s tracking reward and comparable to the -0.95/s smoothness trio; the cost falls as the feet lift.
+      # -2.0 would have cost only 0.67/s.
+      env.rewards.foot_swing_clearance.weight: -3.0
+      env.rewards.foot_swing_clearance.params.target_height: 0.07   # foot-sphere CENTRE height (~4.8 cm of sole clearance)
+      env.rewards.foot_swing_clearance.params.speed_scale: 0.1
+      env.rewards.foot_lift.weight: 1.0
+      env.rewards.foot_lift.params.min_height: 0.07
+      env.rewards.foot_lift.params.std: 0.03
+      env.rewards.foot_lift.params.gate_on_velocity_command: true
+      env.rewards.foot_sliding.weight: -3.0
+      # fine-tune
+      agent.algorithm.learning_rate: 3.0e-4
+
+  # Phase 3 -- linear tracking: iterations 30000 -> 33000, resuming phase 2's final checkpoint (model_29999) and its curriculum.
+  # Phase 2 cut the yaw error ~30% and the dragging a lot, but the sim2sim eval showed lin_x ~20% worse than iter4 (0.058 vs
+  # 0.049 in Isaac, 0.062 vs 0.051 in MuJoCo). This raises only the NARROW band: the tight, speed-scaled kernel
+  # (track_lin_vel_xy_exp, std = max(0.08, 0.5*|cmd|)) from 6.0 to 9.0, which pays only for tracking the command closely.
+  # The broad fixed-std term stays at 4.0 (the dense gradient), so total linear pressure goes 10 -> 13. Every phase-2 change is
+  # carried over unchanged. If the feet or yaw regress in the eval, lower this before touching anything else.
+  - name: lin_tight
+    iterations: 3000
+    batched: true
+    batch_iterations: 1000
+    overrides:
+      <<: *gait_yaw_overrides
+      env.rewards.track_lin_vel_xy_exp.weight: 9.0

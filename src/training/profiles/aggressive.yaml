@@ -39,7 +39,7 @@ overrides:
   env.events.push_robot_force.params.max_force: 40.0        # [AGGR] N per axis (realistic: 15)
   env.events.push_robot_force.params.max_torque: 5.0        # [AGGR] Nm (realistic: 2)
   env.events.push_robot.params.max_velocity: 0.5
-  env.events.robot_mass.params.mass_distribution_params: [-5.0, 5.0]          # [AGGR] kg (realistic: +-2)
+  env.events.robot_mass.params.max_abs_kg: 5.0                                # [AGGR] +-kg (realistic: 2)
   env.events.robot_com.params.max_xyz: [0.10, 0.08, 0.15]                     # [AGGR] m (realistic: 0.06,0.05,0.08)
   env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]
   env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]

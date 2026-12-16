@@ -45,7 +45,7 @@ overrides:
   env.events.push_robot_force.params.max_force: 15.0          # N: random external force field on the base
   env.events.push_robot_force.params.max_torque: 2.0          # Nm: random external torque on the base
   env.events.push_robot.params.max_velocity: 0.5              # m/s: instantaneous velocity kick to the base
-  env.events.robot_mass.params.mass_distribution_params: [-2.0, 2.0]          # kg added to the base (payload spread)
+  env.events.robot_mass.params.max_abs_kg: 2.0                                # +-kg added to the base (payload spread)
   env.events.robot_com.params.max_xyz: [0.06, 0.05, 0.08]                     # m: base centre-of-mass offset (x,y,z)
   env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]  # x kp (actuator stiffness error)
   env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]    # x kd (actuator damping error)

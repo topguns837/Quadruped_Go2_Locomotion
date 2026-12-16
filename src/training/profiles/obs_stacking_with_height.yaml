@@ -18,13 +18,10 @@
 #   bash src/training/train.sh --profile obs_stacking_with_height --dry_run  # print the per-phase commands only
 #
 # ---------------------------------------------------------------------------------------------------------------
-# FIXED IN CODE -- recorded here for completeness; NOT overridable in a profile (baked into the actuator / network
-# at class-definition time, or changing them would desync deploy or break resume):
-#   kp = 50.0, kd = 1.0                      (robot_cfg.py DCMotorCfg; deploy must match)
-#   JOINT_ARMATURE (nominal) = 0.01          (the DR band below scales THIS)
-#   PHYSX_JOINT_SPEED_LIMIT = 500            (hard joint-speed clamp disabled for hardware parity)
-#   observation history_length = 6           (ObservationsCfg; actor 48x6=288, critic 51x6=306)
-#   actor/critic hidden dims = [256,512,128], activation = elu, num_steps_per_env = 24
+# ARCHITECTURE -- set by the overrides below (section "network input and actuator model"), resolved by the code when
+# training starts (they equal the code defaults). STILL FIXED (deploy safety / hardware parity, not overridable): actuator
+# effort limits and armature (JOINT_ARMATURE 0.01), PHYSX_JOINT_SPEED_LIMIT 500, the flat observation layout, actor/critic
+# hidden dims [256,512,128], elu, num_steps_per_env 24.
 # ---------------------------------------------------------------------------------------------------------------
 
 # How many training phases this profile runs. It must equal the number of entries under `phases:` below
@@ -47,6 +44,19 @@ dashboard_output: /tmp/dashboard.png  # PNG the dashboard writes and feh shows
 
 # Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
 overrides:
+  # --- network input and actuator model: what makes this the 288-input, kp50/kd1.0 policy ---
+  # Six stacked frames. Actor 288 = 48 x 6 (command 6 columns incl. height), critic 306 = 51 x 6. history_length must be the
+  # same on both groups. These equal the code defaults; they are stated so the profile is the whole configuration.
+  env.observations.policy.history_length: 6
+  env.observations.critic.history_length: 6
+  env.observations.policy.velocity_commands.params.command_dim: 6
+  env.observations.critic.velocity_commands.params.command_dim: 6
+  # PD gains: same nominal on the hip/thigh and calf groups. Deploy (go2_obs_stacking.yaml) must match.
+  env.scene.robot.actuators.hip_thigh.stiffness: 50.0
+  env.scene.robot.actuators.calves.stiffness: 50.0
+  env.scene.robot.actuators.hip_thigh.damping: 1.0
+  env.scene.robot.actuators.calves.damping: 1.0
+
   # --- disturbances / domain randomisation (EventCfg); magnitudes curriculum-scaled by env.difficulty_scale ---
   env.events.push_robot_force.params.max_force: 15.0        # N per axis at full difficulty
   env.events.push_robot_force.params.max_torque: 2.0        # Nm at full difficulty

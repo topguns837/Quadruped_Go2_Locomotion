@@ -1,4 +1,4 @@
-# Training profile: iter4 "realistic" -- the current default, two-phase (the double-phased run).
+# Training profile: iter4 "realistic" -- the hardware-tested single-frame policy (47-input, kp40/kd0.8), two-phase.
 #
 # Reproduces logs/rsl_rl/go2_kp40_iter4_realistic/run_iter4_realistic (the 25k-iteration run that produced
 # models/11_18_26_iter4_realistic). Phase 1 forms a stable gait under mild disturbance; phase 2 re-ramps the
@@ -11,13 +11,12 @@
 #   bash src/training/train.sh --profile iter4_realistic --dry_run  # print the per-phase commands only
 #
 # ---------------------------------------------------------------------------------------------------------------
-# FIXED IN CODE -- recorded here for completeness; NOT overridable in a profile (baked into the actuator / network
-# at class-definition time, or changing them would desync deploy or break resume):
-#   kp = 40.0, kd = 0.8                      (robot_cfg.py DCMotorCfg; deploy must match)
-#   JOINT_ARMATURE (nominal) = 0.01          (the DR band below scales THIS)
-#   PHYSX_JOINT_SPEED_LIMIT = 500            (hard joint-speed clamp disabled for hardware parity)
-#   observation history_length = 1           (single frame; obs stacking is a separate future retrain)
-#   actor/critic hidden dims = [256,512,128], activation = elu, num_steps_per_env = 24
+# ARCHITECTURE -- set by the overrides below (section "network input and actuator model"), resolved by the code when
+# training starts. The code DEFAULTS are the newer obs-stacking setup (6 frames, kp50/kd1.0, 6 command columns), so this
+# profile states everything that makes iter4 a 47-input, kp40/kd0.8 policy. src/training/tests/test_profile_isaac.py checks
+# it against models/11_18_26_iter4_realistic/params/env.yaml and against the checkpoint's input width.
+# STILL FIXED (deploy safety / hardware parity, not overridable): actuator effort limits and armature (JOINT_ARMATURE
+# 0.01), PHYSX_JOINT_SPEED_LIMIT 500, the flat observation layout, hidden dims [256,512,128], elu, num_steps_per_env 24.
 # ---------------------------------------------------------------------------------------------------------------
 
 # How many training phases this profile runs. It must equal the number of entries under `phases:` below
@@ -40,11 +39,31 @@ dashboard_output: /tmp/dashboard.png  # PNG the dashboard writes and feh shows
 
 # Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
 overrides:
+  # --- network input and actuator model: what makes this the 47-input, kp40/kd0.8 policy ---
+  # Single frame. The actor sees 47 = ang_vel 3 + gravity 3 + command 5 + joint_pos 12 + joint_vel 12 + last_action 12 and the
+  # critic 50 (adds base_lin_vel 3). history_length must be the same on both groups.
+  env.observations.policy.history_length: 1
+  env.observations.critic.history_length: 1
+  # 5 command columns in the observation (no height column), and the height command pinned to the nominal stance height so
+  # the height reward target is the fixed 0.337 m iter4 trained against.
+  env.observations.policy.velocity_commands.params.command_dim: 5
+  env.observations.critic.velocity_commands.params.command_dim: 5
+  env.commands.base_velocity.ranges.height: [0.337, 0.337]
+  # Raw joint velocity with the old adversarial noise and no EMA (cutoff_hz 0.0 = filter off; it is a float because Hydra
+  # refuses a float -> null change).
+  env.observations.policy.joint_vel.params.noise_amp: 1.5
+  env.observations.policy.joint_vel.params.cutoff_hz: 0.0
+  # PD gains: same nominal on the hip/thigh and calf groups. Deploy (go2_locomotion.yaml) must match.
+  env.scene.robot.actuators.hip_thigh.stiffness: 40.0
+  env.scene.robot.actuators.calves.stiffness: 40.0
+  env.scene.robot.actuators.hip_thigh.damping: 0.8
+  env.scene.robot.actuators.calves.damping: 0.8
+
   # --- disturbances / domain randomisation (EventCfg); magnitudes curriculum-scaled by env.difficulty_scale ---
   env.events.push_robot_force.params.max_force: 15.0        # N per axis at full difficulty
   env.events.push_robot_force.params.max_torque: 2.0        # Nm at full difficulty
   env.events.push_robot.params.max_velocity: 0.5            # m/s velocity kick
-  env.events.robot_mass.params.mass_distribution_params: [-2.0, 2.0]          # kg added to base
+  env.events.robot_mass.params.max_abs_kg: 2.0                                # +-kg added to base (randomize_base_mass_curriculum)
   env.events.robot_com.params.max_xyz: [0.06, 0.05, 0.08]                     # m COM offset (x, y, z)
   env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]  # x nominal kp (scale)
   env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]    # x nominal kd (scale)

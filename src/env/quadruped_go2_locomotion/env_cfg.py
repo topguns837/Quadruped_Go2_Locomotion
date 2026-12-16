@@ -252,7 +252,9 @@ class ObservationsCfg:
         )
         velocity_commands = ObsTerm(
             func=mdp.logged_generated_commands,
-            params={"command_name": "base_velocity"},
+            # command_dim: how many command columns the network sees. 6 = lin_x, lin_y, ang_z, pitch, lean, height
+            # (48 per frame, the stacked policy); 5 drops height (47 per frame, the iter4 policy). A profile sets it.
+            params={"command_name": "base_velocity", "command_dim": 6},
         )
         joint_pos = ObsTerm(func=mdp.logged_joint_pos_rel, noise=Unoise(n_min=-0.01, n_max=0.01))
         joint_vel = ObsTerm(
@@ -292,7 +294,7 @@ class ObservationsCfg:
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel, clip=(-50.0, 50.0))
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel, clip=(-50.0, 50.0))
         projected_gravity = ObsTerm(func=mdp.projected_gravity)
-        velocity_commands = ObsTerm(func=mdp.generated_commands, params={"command_name": "base_velocity"})
+        velocity_commands = ObsTerm(func=mdp.commands_obs, params={"command_name": "base_velocity", "command_dim": 6})
         joint_pos = ObsTerm(func=mdp.joint_pos_rel)
         joint_vel = ObsTerm(func=mdp.joint_vel_rel, clip=(-50.0, 50.0))
         actions = ObsTerm(func=mdp.last_action)

@@ -27,3 +27,14 @@ def alpha_from_cutoff(cutoff_hz: float, dt: float) -> float:
     if dt <= 0.0:
         raise ValueError(f"dt must be > 0, got {dt}")
     return 1.0 - math.exp(-2.0 * math.pi * cutoff_hz * dt)
+
+
+def filter_alpha(cutoff_hz: float | None, dt: float) -> float | None:
+    """EMA coefficient for ``cutoff_hz``, or None when the filter is off (``None`` or ``0.0``).
+
+    ``0.0`` exists so a Hydra/profile override can switch the filter off with a float: Isaac Lab's config updater refuses
+    a float <-> None type change, so a profile cannot set ``cutoff_hz: null``. A negative cutoff is a mistake, not "off".
+    """
+    if cutoff_hz is None or cutoff_hz == 0.0:
+        return None
+    return alpha_from_cutoff(cutoff_hz, dt)

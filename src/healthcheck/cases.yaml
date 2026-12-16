@@ -29,6 +29,10 @@ coverage_omit:
   - src/env/tools/compose_go2_with_arm.py
   # depth-camera observation term: the depth camera is disabled in env_cfg.py (the term is never instantiated)
   - src/env/quadruped_go2_locomotion/mdp/observations.py
+  # Isaac-level profile check: leaves through os._exit (Kit's shutdown can hang or swallow the exit status), which skips
+  # coverage's save-at-exit; it is exercised by profile-isaac-resolution below
+  - src/training/check_profile.py
+  - src/training/profile_resolve.py
   # Tk slider window: needs a display, which the isolated container deliberately does not have
   - src/common/manual_command_slider.py
   - src/sim2sim/mujoco/menagerie/*
@@ -73,7 +77,7 @@ cases:
     cmd: "bash src/training/train.sh --profile {profile} --dry_run"
     expect: {contains: ['=== phase 1/']}
     matrix:
-      profile: [obs_stacking_with_height, obs_stacking_with_height_single_phase, iter4_realistic, aggressive, example]
+      profile: [obs_stacking_with_height, obs_stacking_with_height_single_phase, iter4_realistic, iter5_gait_yaw, aggressive, example]
     timeout: 120
 
   - id: profile-dryrun-three-phase
@@ -371,6 +375,14 @@ cases:
     timeout: 120
 
   # ======================================================================================== Isaac Sim (needs the GPU)
+  - id: profile-isaac-resolution
+    group: env
+    gpu: true
+    description: every shipped profile resolves on the real config, reproduces its recorded run, and builds the checkpoint's input widths
+    cmd: "RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/training/tests/test_profile_isaac.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error']}
+    timeout: 2400
+
   - id: env-list
     group: env
     gpu: true
