@@ -114,6 +114,7 @@ def load_sim_config(config_path: str, policy_path: str | None) -> deploy_real.De
     """Same fields as deploy_real.load_config, minus the network interface."""
     with open(config_path) as f:
         raw = yaml.safe_load(f)
+    deploy_real.check_policy_manifest(policy_path or raw["policy_path"], raw.get("sensor"))
     return deploy_real.DeployConfig(
         policy_path=policy_path or raw["policy_path"],
         control_dt=float(raw["control_dt"]),

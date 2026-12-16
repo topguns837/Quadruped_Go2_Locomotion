@@ -151,6 +151,21 @@ def _validate_raw_config(raw, path: str, need_policy_path: bool) -> None:
         raise ValueError(f"{path}: default_joint_pos and isaac_joint_order name different joints: {diff}")
 
 
+def check_policy_manifest(policy_path: str, sensor: str | None) -> None:
+    """Refuse a policy whose policy_manifest.yaml does not fit the profile's camera (``sensor:``, absent = blind).
+
+    A blind profile with a policy exported before manifests existed returns at once, without importing anything.
+    """
+    if sensor is None and not os.path.isfile(os.path.join(os.path.dirname(policy_path), "policy_manifest.yaml")):
+        return
+    common_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    import policy_manifest
+
+    policy_manifest.check(policy_path, sensor)
+
+
 def load_config(path: str, cli_network_interface: str | None, cli_link_lost_after: float | None = None,
                 cli_hold_kp: float | None = None, cli_policy_path: str | None = None,
                 cli_history_length: int | None = None) -> DeployConfig:
@@ -160,6 +175,7 @@ def load_config(path: str, cli_network_interface: str | None, cli_link_lost_afte
     # policy_path: CLI / profile (--policy_path) > config file. Lets a deploy profile select the policy without a
     # separate config file, the one thing the config YAML otherwise pins per policy.
     policy_path = cli_policy_path or raw["policy_path"]
+    check_policy_manifest(policy_path, raw.get("sensor"))
     network_interface = cli_network_interface or raw["network_interface"]
     if not network_interface:
         raise ValueError(
