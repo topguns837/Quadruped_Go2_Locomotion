@@ -1,0 +1,161 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Locomotion with a forward depth camera: the blind task plus one camera built from ``env.depth``.
+
+``env.depth`` holds the sensor settings (defaults: ``src/common/sensors/d435_front.yaml``; a profile's ``perception:``
+block and Hydra overrides change them). The camera config itself is derived from those values by :func:`finalize_cfg`,
+which the environment calls when it is created, because ``__post_init__`` runs before Hydra applies the overrides.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import isaaclab.sim as sim_utils
+from isaaclab.assets import AssetBaseCfg
+from isaaclab.envs import ManagerBasedRLEnv
+from isaaclab.sensors import RayCasterCameraCfg, TiledCameraCfg
+from isaaclab.sensors.ray_caster.patterns import PinholeCameraPatternCfg
+from isaaclab.utils import configclass
+
+from .env_cfg import QuadrupedLocomotionEnvCfg, QuadrupedLocomotionEnvCfg_PLAY
+from .mdp.camera_math import mount_quat
+
+# sensor files and their loader are shared with sim2sim and deploy
+_COMMON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "common")
+if _COMMON not in sys.path:
+    sys.path.append(_COMMON)
+import sensor_config  # noqa: E402
+
+_DEFAULTS = sensor_config.load_sensor("d435_front")
+_MODEL_USD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "resources", "d435", "d435.usd")
+# The renderer's near plane. NOT the sensor's minimum range: a large near plane shifts the camera forward.
+_RENDER_NEAR = 0.01
+# The renderer sees past the sensor's maximum range; the range limit is applied to the image later.
+_RENDER_FAR = 10.0
+
+
+@configclass
+class MountCfg:
+    x: float = _DEFAULTS["mount"]["x"]
+    y: float = _DEFAULTS["mount"]["y"]
+    z: float = _DEFAULTS["mount"]["z"]
+    roll_deg: float = _DEFAULTS["mount"]["roll_deg"]
+    pitch_deg: float = _DEFAULTS["mount"]["pitch_deg"]
+    yaw_deg: float = _DEFAULTS["mount"]["yaw_deg"]
+
+
+@configclass
+class IntrinsicsCfg:
+    width: int = _DEFAULTS["intrinsics"]["width"]
+    height: int = _DEFAULTS["intrinsics"]["height"]
+    fx: float = _DEFAULTS["intrinsics"]["fx"]
+    fy: float = _DEFAULTS["intrinsics"]["fy"]
+    cx: float = _DEFAULTS["intrinsics"]["cx"]
+    cy: float = _DEFAULTS["intrinsics"]["cy"]
+
+
+@configclass
+class ImageCfg:
+    width: int = _DEFAULTS["image"]["width"]
+    height: int = _DEFAULTS["image"]["height"]
+
+
+@configclass
+class RangeCfg:
+    near: float = _DEFAULTS["range"]["near"]
+    far: float = _DEFAULTS["range"]["far"]
+
+
+@configclass
+class TimingCfg:
+    fps: float = _DEFAULTS["timing"]["fps"]
+    latency_ms: list[float] = list(_DEFAULTS["timing"]["latency_ms"])
+
+
+@configclass
+class NoiseCfg:
+    disparity_px: float = _DEFAULTS["noise"]["disparity_px"]
+    baseline_m: float = _DEFAULTS["noise"]["baseline_m"]
+
+
+@configclass
+class DepthCfg:
+    sensor: str = "d435_front"
+    backend: str = "raycast"
+    # Draw the D435 on the robot. Visual only; on in Play, off in training.
+    show_model: bool = False
+    mount: MountCfg = MountCfg()
+    intrinsics: IntrinsicsCfg = IntrinsicsCfg()
+    image: ImageCfg = ImageCfg()
+    range: RangeCfg = RangeCfg()
+    timing: TimingCfg = TimingCfg()
+    noise: NoiseCfg = NoiseCfg()
+
+
+def build_camera_cfg(depth: DepthCfg) -> RayCasterCameraCfg | TiledCameraCfg:
+    """The Isaac Lab sensor config for ``depth``. Both backends get the same pose, lens and image size."""
+    m = depth.mount
+    pos, rot = (m.x, m.y, m.z), mount_quat(m.roll_deg, m.pitch_deg, m.yaw_deg)
+    width, height = depth.image.width, depth.image.height
+    matrix = sensor_config.intrinsic_matrix(depth.intrinsics.to_dict(), width, height)
+    if depth.backend == "raycast":
+        return RayCasterCameraCfg(
+            prim_path="{ENV_REGEX_NS}/Robot/base",
+            mesh_prim_paths=["/World/ground"],
+            offset=RayCasterCameraCfg.OffsetCfg(pos=pos, rot=rot, convention="world"),
+            data_types=["distance_to_image_plane"],
+            max_distance=_RENDER_FAR,
+            pattern_cfg=PinholeCameraPatternCfg.from_intrinsic_matrix(matrix, width=width, height=height),
+        )
+    if depth.backend == "rtx":
+        return TiledCameraCfg(
+            prim_path="{ENV_REGEX_NS}/Robot/base/depth_camera",
+            offset=TiledCameraCfg.OffsetCfg(pos=pos, rot=rot, convention="world"),
+            data_types=["distance_to_image_plane"],
+            spawn=sim_utils.PinholeCameraCfg.from_intrinsic_matrix(
+                matrix, width=width, height=height, clipping_range=(_RENDER_NEAR, _RENDER_FAR)
+            ),
+            width=width,
+            height=height,
+            update_latest_camera_pose=True,
+        )
+    raise ValueError(f"env.depth.backend must be raycast or rtx (got {depth.backend!r})")
+
+
+def finalize_cfg(env_cfg):
+    """Derive the camera, and its model if shown, from ``env_cfg.depth``. Idempotent; returns ``env_cfg``."""
+    camera = build_camera_cfg(env_cfg.depth)
+    env_cfg.scene.depth_camera = camera
+    env_cfg.scene.depth_camera_model = None
+    if env_cfg.depth.show_model:
+        env_cfg.scene.depth_camera_model = AssetBaseCfg(
+            prim_path="{ENV_REGEX_NS}/Robot/base/d435_model",
+            spawn=sim_utils.UsdFileCfg(usd_path=_MODEL_USD),
+            init_state=AssetBaseCfg.InitialStateCfg(pos=camera.offset.pos, rot=camera.offset.rot),
+        )
+    return env_cfg
+
+
+class VisionEnv(ManagerBasedRLEnv):
+    """``ManagerBasedRLEnv`` that builds its camera from the final (post-override) config.
+
+    Doing it here covers every way the task is created: train, play, the agents in tools/ and tests.
+    """
+
+    def __init__(self, cfg, render_mode: str | None = None, **kwargs):
+        super().__init__(finalize_cfg(cfg), render_mode=render_mode, **kwargs)
+
+
+@configclass
+class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionEnvCfg):
+    depth: DepthCfg = DepthCfg()
+
+
+@configclass
+class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
+    depth: DepthCfg = DepthCfg(show_model=True)
