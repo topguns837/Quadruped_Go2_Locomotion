@@ -30,7 +30,7 @@ _TERMS = {
     "base_lin_vel": (3, {"base_lin_vel", "logged_base_lin_vel"}),
     "base_ang_vel": (3, {"base_ang_vel", "logged_base_ang_vel"}),
     "projected_gravity": (3, {"projected_gravity", "logged_projected_gravity"}),
-    "velocity_commands": (None, {"generated_commands", "logged_generated_commands"}),
+    "velocity_commands": (None, {"generated_commands", "logged_generated_commands", "commands_obs"}),
     "joint_pos": (12, {"joint_pos_rel", "logged_joint_pos_rel"}),
     "joint_vel": (12, {"joint_vel_rel", "logged_joint_vel_rel", "JointVelFiltered"}),
     "actions": (12, {"last_action", "logged_last_action"}),
@@ -157,6 +157,15 @@ def _read_record(stream) -> dict:
     return yaml.load(stream, Loader=RecordLoader)  # noqa: S506 (SafeLoader subclass)
 
 
+def _command_width(policy: Group, ranges: dict) -> int:
+    """How many command values the policy reads: its recorded ``command_dim``, or for runs from before that setting
+    existed, whether a height command was configured."""
+    term = policy.term("velocity_commands")
+    if term is not None and "command_dim" in term.params:
+        return int(term.params["command_dim"])
+    return _FULL_COMMAND if ranges.get("height") is not None else _FULL_COMMAND - 1
+
+
 def load_interface(checkpoint: str) -> PolicyInterface | None:
     """The interface recorded beside ``checkpoint``, or None when it has no ``params/env.yaml``."""
     import yaml
@@ -178,7 +187,7 @@ def load_interface(checkpoint: str) -> PolicyInterface | None:
         return PolicyInterface(
             policy=policy,
             critic=critic,
-            command_width=_FULL_COMMAND if ranges.get("height") is not None else _FULL_COMMAND - 1,
+            command_width=_command_width(policy, ranges),
             actuators=robot["actuators"],
             action_scale=record["actions"]["joint_pos"]["scale"],
             default_joint_pos=robot["init_state"]["joint_pos"],

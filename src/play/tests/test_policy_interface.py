@@ -60,6 +60,7 @@ def _fake_mdp():
     names = (
         "logged_base_lin_vel", "logged_base_ang_vel", "logged_projected_gravity", "logged_generated_commands",
         "logged_joint_pos_rel", "logged_joint_vel_rel", "logged_last_action", "JointVelFiltered", "commands_head",
+        "commands_obs",
         "base_lin_vel", "base_ang_vel", "projected_gravity", "generated_commands", "joint_pos_rel", "joint_vel_rel",
         "last_action",
     )
@@ -159,6 +160,42 @@ class RecordTests(unittest.TestCase):
                 f.write(text.replace(":JointVelFiltered", ":JointVelKalman"))
             found = pi.load_interface(os.path.join(tmp, "model_1.pt"))
         self.assertTrue(any("JointVelKalman" in p for p in found.problems), found.problems)
+
+
+class CommandDimRecordTests(unittest.TestCase):
+    """Runs trained since profiles became configuration record the command width as ``command_dim`` (and the critic's
+    function as ``commands_obs``). The height range says nothing about it: iter5 pins the height and takes 5 values."""
+
+    def load(self, command_dim: int):
+        with open(pi.record_path(checkpoint(ITER4))) as f:
+            record = pi._read_record(f)
+        record["commands"]["base_velocity"]["ranges"]["height"] = [0.337, 0.337]
+        for group in ("policy", "critic"):
+            term = record["observations"][group]["velocity_commands"]
+            term["params"] = {"command_name": "base_velocity", "command_dim": command_dim}
+        record["observations"]["critic"]["velocity_commands"]["func"] = "mdp.diagnostics:commands_obs"
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "params"))
+            with open(os.path.join(tmp, "params", "env.yaml"), "w") as f:
+                yaml.safe_dump(record, f, sort_keys=False)
+            return pi.load_interface(os.path.join(tmp, "model_1.pt"))
+
+    def test_five_values_with_a_pinned_height(self):
+        found = self.load(5)
+        self.assertEqual(found.problems, ())
+        self.assertEqual((found.command_width, found.actor_dim, found.critic_dim), (5, 47, 50))
+
+    def test_six_values(self):
+        found = self.load(6)
+        self.assertEqual(found.problems, ())
+        self.assertEqual((found.command_width, found.actor_dim, found.critic_dim), (6, 48, 51))
+
+    def test_five_values_are_applied_to_both_groups(self):
+        env, agent = todays_cfg()
+        pi.apply(self.load(5), env, agent, mdp=MDP, obs_term_cls=Term)
+        for group in (env.observations.policy, env.observations.critic):
+            self.assertIs(group.velocity_commands.func, MDP.commands_head)
+            self.assertEqual(group.velocity_commands.params["width"], 5)
 
 
 class ApplyTests(unittest.TestCase):
