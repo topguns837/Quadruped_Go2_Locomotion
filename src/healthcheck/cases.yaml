@@ -123,9 +123,9 @@ cases:
   - {id: profile-negative-missing-num-phases, group: profiles, description: num_phases is required,
      cmd: "bash src/training/train.sh --profile src/healthcheck/profiles/training/bad_missing_num_phases.yaml --dry_run",
      expect: {rc: nonzero, contains: ["'num_phases' is required"]}, timeout: 120}
-  - {id: profile-negative-baked-key, group: profiles, description: kp/kd cannot be overridden per phase,
+  - {id: profile-negative-baked-key, group: profiles, description: a profile cannot change an actuator limit,
      cmd: "bash src/training/train.sh --profile src/healthcheck/profiles/training/bad_baked_key.yaml --dry_run",
-     expect: {rc: nonzero, contains: ['baked-in constant']}, timeout: 120}
+     expect: {rc: nonzero, contains: ['a profile may not set']}, timeout: 120}
   - {id: profile-negative-unknown-key, group: profiles, description: typos in top-level keys are caught,
      cmd: "bash src/training/train.sh --profile src/healthcheck/profiles/training/bad_unknown_key.yaml --dry_run",
      expect: {rc: nonzero, contains: ['unknown top-level key']}, timeout: 120}

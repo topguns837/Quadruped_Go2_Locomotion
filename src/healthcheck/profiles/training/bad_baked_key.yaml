@@ -1,4 +1,4 @@
-# Health-check NEGATIVE fixture: overrides a baked-in constant (kp)
+# Health-check NEGATIVE fixture: overrides an actuator limit, which stays fixed for deploy safety
 num_phases: 1
 experiment_name: healthcheck_bad
 run_dir: run_bad
@@ -9,4 +9,4 @@ phases:
   - name: a
     iterations: 2
     overrides:
-      env.scene.robot.actuators.legs.stiffness: 60.0
+      env.scene.robot.actuators.calves.effort_limit: 60.0
