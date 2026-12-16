@@ -1,0 +1,41 @@
+# Intel RealSense D435, mounted on the Go2 in front of the arm. Read by training, play, sim2sim and deploy:
+# the camera is described here and nowhere else. See docs/perceptive_locomotion_plan.md, Parts 2 and 3.
+
+# Pose of the depth origin (the left imager) in the robot's `base` frame: metres, x forward, y left, z up.
+# Positive pitch_deg tilts the camera down. Starting values, to be replaced by calibration on the robot.
+mount:
+  x: 0.29
+  y: 0.0175
+  z: 0.1225
+  roll_deg: 0.0
+  pitch_deg: 23.0
+  yaw_deg: 0.0
+
+# Pinhole model at the resolution it is stated for. Nominal (87 deg horizontal FOV, square pixels);
+# replace with the factory values from `rs-enumerate-devices -c`.
+intrinsics:
+  width: 848
+  height: 480
+  fx: 446.8
+  fy: 446.8
+  cx: 424.0
+  cy: 240.0
+
+# The depth image the policy receives. Same aspect ratio as the intrinsics.
+image:
+  width: 106
+  height: 60
+
+# Metres along the optical axis. Outside this range a pixel counts as no reading.
+range:
+  near: 0.28
+  far: 2.0
+
+timing:
+  fps: 60.0
+  latency_ms: [40.0, 140.0]   # randomised per episode in training; not applied on the robot
+
+# Stereo depth error: sigma = disparity_px * z^2 / (fx * baseline_m), with fx at the intrinsics' resolution.
+noise:
+  disparity_px: 0.08
+  baseline_m: 0.05
