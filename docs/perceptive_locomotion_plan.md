@@ -1,0 +1,595 @@
+# Execution plan: depth-enabled locomotion alongside the blind policy
+
+## Context
+What we are building: depth + GRU in front of the iter4 policy, flat to extreme rough terrain, no stairs. Parts 1-4 are the decisions
+and the order of work; Part 5 holds the design detail (rewards, network, tests). Your review asked for three things to be settled **before** any terrain or training work:
+1. how blind and depth locomotion are configured and managed side by side, through config files and CLI args;
+2. the correct camera transform, including what went wrong with positioning in October;
+3. how to model a RealSense correctly in Isaac.
+
+These are Parts 1-3 and become the first three implementation steps, after Plan 0 clears the pending work. Part 4 lists all steps.
+
+**Your answers:** the arm stays on the robot, the camera moves forward of it, and it is tilted clearly down (15-35°).
+
+---
+
+## Plan 0. Pending changes, then the new branch
+
+`development` has 19 modified and 12 new files that are not committed, all from the iter5 and profile work. `origin/development` has
+also **moved on GitHub** (`b13fe5f` → `57485ae`) since our last fetch. I have not seen what those commits change.
+
+0. **First action: write this plan into the repo** as `docs/perceptive_locomotion_plan.md`, the single document for this feature.
+1. **Check nothing is training** in this checkout, then run the host tests and pre-commit on the pending changes as they are.
+2. **Commit in five groups**, in this order:
+
+| # | Commit | Main files |
+|---|---|---|
+| 1 | Fix the `--manual_commands` crash with 5-column commands | `mdp/commands.py`, `mdp/height_command.py`, their test |
+| 2 | Add gated foot-lift and swing-clearance rewards | `mdp/gait_math.py`, `mdp/rewards.py`, reward part of `env_cfg.py`, `test_gait_rewards.py` |
+| 3 | Make training profiles real configuration; add iter5 | `train_profile.py`, `check_profile.py`, `profile_resolve.py`, `mdp/obs_*.py`, all profiles, their tests, `cases.yaml`, `CLAUDE.md` |
+| 4 | Sim2sim: `--profile`, `--dry_run`, foot-clearance tool | `run_sim2sim_eval.sh`, `foot_clearance.py`, their tests |
+| 5 | Perception plan and design | `docs/perceptive_locomotion_plan.md` |
+
+   iter5 goes with group 3 because that group's tests load its profile. `env_cfg.py` and `mdp/__init__.py` are split between groups 2 and 3.
+3. **Fetch and read the new remote commits**, then rebase our unpushed commits onto them. If a conflict changes behaviour rather than
+   just text, I stop and show you.
+4. **Re-test the combined result**: host tests, pre-commit, and the full `./healthcheck.sh` in its own testing container.
+5. **Push `development`** (a normal push, never forced), only if step 4 is green.
+6. **Create `perceptive_locomotion`** from it. All work below happens there.
+
+**Approving this plan approves the push in step 5.** `main` is not touched.
+
+---
+
+## Part 1. Managing blind and depth side by side
+
+**Rule: a run is blind unless its profile has a `perception:` block.** Blind tasks, profiles and checkpoints stay as they are.
+**The same rule holds in every stage**, not only training.
+
+### The rule in every stage
+| Stage | Same command for blind and depth | What a depth profile changes |
+|---|---|---|
+| Training | `train.sh --profile <name>` | Task, camera, network |
+| Play | `play.py --profile <name>` (new flag) | Same, plus the camera model, pose marker and live depth window |
+| Isaac evaluation | `eval_terrain.py --profile <name>` (new) | Same course and metrics for both, so results compare directly |
+| Sim2sim, MuJoCo only | `sim2sim_mujoco.py --config <deploy profile>` | MuJoCo renders depth with the same sensor file, noise and latency, and the GRU state is carried |
+| Sim2sim, Isaac vs MuJoCo | `run_sim2sim_eval.sh --profile <name>` | Picks the right Play task (today it is hardcoded to the blind one) |
+| Deploy | `--deploy_profile <name>` | Opens the RealSense; names the blind fallback policy |
+| Unit tests | `pytest` per stage | Depth tests sit beside the blind ones in each stage's `tests/` |
+| Health check | `./healthcheck.sh` | Dry-run, env, train, play, sim2sim and deploy cases run once blind and once depth |
+
+- **Rough ground in MuJoCo:** sim2sim only has a flat floor today. It gets a `--terrain` option that loads a height field exported from
+  the Isaac terrain, so both simulators walk on the same ground.
+- **One depth code path:** near/far limits, resizing, noise and latency live in one module in `src/common/`, used by Isaac, MuJoCo and
+  the robot. Only the source of the raw image differs. On the robot, synthetic noise and latency are off.
+
+### Where each setting lives
+| What | File | Selected with |
+|---|---|---|
+| Camera: mount, lens, stream, noise, latency | **new** `src/common/sensors/d435_front.yaml` | `sensor: d435_front` in a profile |
+| Training recipe: terrain, rewards, network, phases | `src/training/profiles/<name>.yaml` | `train.sh --profile <name>` |
+| Robot recipe: policy, gains, sensor, fallback | `src/deploy/profiles/<name>.yaml` | `--deploy_profile <name>`, or `--config` in sim2sim |
+| Hardware caution | `safety_profiles.yaml` (unchanged) | `--safety_profile <name>` |
+
+The sensor file sits in `src/common/` because training, play, sim2sim and deploy all read it. The camera pose is therefore written
+**once**.
+
+### What a depth profile looks like
+```yaml
+task: Quadruped-Locomotion-Go2-Rough-Vision
+warm_start: {checkpoint: models/11_18_26_iter4_realistic/model_24999.pt, difficulty_scale: 1.0}
+perception:
+  sensor: d435_front          # src/common/sensors/d435_front.yaml
+  backend: raycast            # raycast | rtx            (Part 3)
+  encoder: small_cnn          # small_cnn | defm_resnet18 | defm_effnet_b0
+  memory: gru                 # gru | none
+overrides: {...}              # Hydra paths, exactly as today
+phases: [...]
+```
+- `train_profile.py` expands `perception:` into ordinary Hydra overrides (`env.depth.*`, `agent.policy.*`), so `--dry_run` and
+  `--print_overrides` show everything and the run folder records it.
+- **Precedence:** code default < sensor file < profile < phase < CLI.
+- **CLI:** new `--sensor` and `--depth_backend`. Anything else already works as a trailing override, for example
+  `train.sh --profile rough_c_vision env.depth.mount.pitch_deg=30`.
+
+### Tasks and code
+| Task | Adds | Used for |
+|---|---|---|
+| `Quadruped-Locomotion-Go2` (unchanged) | - | iter4, iter5, obs stacking |
+| `...-Rough` | terrain, terrain-relative rewards, optional critic heightmap | phases A, B |
+| `...-Rough-Vision` | depth camera and depth network | phase C |
+
+Each is a subclass of the one above, in its own file (`rough_env_cfg.py`, `vision_env_cfg.py`), each with a `-Play` variant.
+
+**One technical trap:** the config's `__post_init__` runs *before* profile overrides, so a camera pose computed there would ignore the
+profile. A single `finalize_cfg(env_cfg)` runs after Hydra in `train.py`, `play.py` and `profile_resolve.py`.
+
+### Traceability
+- **Export manifest:** every export writes `policy_manifest.yaml` next to `policy.pt`: blind or depth, input shapes, the full sensor
+  settings, the parent checkpoint and the git commit. Sim2sim and deploy refuse a policy whose manifest disagrees with the
+  sensor file, so editing the camera file later cannot silently break an old policy. Older blind exports without a manifest still load.
+- **Guards:** `_check_architecture_is_constant` and `check_profile.py` also cover the encoder, memory and image size.
+- **Git:** one branch, `perceptive_locomotion`, off `development`. Useful parts of `feature/stairs` are ported with tests, never merged.
+
+---
+
+## Part 2. The camera transform
+
+### What went wrong in October
+| Symptom | Finding | Fix |
+|---|---|---|
+| Camera pose looked frozen while the robot turned | Most likely a **misread diagnostic**. Isaac Lab's `camera.data.quat_w_world` holds the **startup** pose unless `update_latest_camera_pose=True`, which was never set. Both my October tests and the marker in `play.py` read that field | Set the flag in Play; test the depth image, not the reported pose |
+| Mesh and sensor never lined up | **Our RealSense USD has a tilt built in** (see below), so no 90° correction could align it | Replace the asset; use the `world` convention (+X forward, +Z up) for the sensor, which needs no hand-written quaternion |
+| Arm filled the image | The arm's base occupies the usual camera spot (below) | Mount forward of it |
+| Edits had no effect | `play.py` had to be restarted; config is read once | Mount becomes a profile/CLI value, printed at startup |
+
+I told you then that Isaac had a tracking bug. I no longer think so, and step 2 settles it with a turning robot.
+
+### What the sources say
+| Source | Lens position from `base` (m) | Tilt down |
+|---|---|---|
+| `go2_ros2_sdk` URDF (your link) | 0.2203, 0, 0.1225 | 2.9° |
+| `ZiwenZhuang/parkour` Go2 depth config | 0.24, -0.0175, 0.12 (±1-3 cm) | 21-25° |
+| Our October placeholder | 0.285, 0, 0.11 | 30° |
+
+- Our robot USD has `Head_upper` at (0.285, 0, 0.01) with no rotation, identical to the URDF, so the frames agree.
+- The two sources agree on position within 2 cm, but both assume **no arm**. The URDF's mount is a plain placeholder cylinder, not a
+  real bracket.
+- **In our model the URDF position is inside the arm's base link**, which covers x 0.196-0.242, z 0.089-0.129.
+
+### Proposed starting pose: x 0.29, y 0.0175, z 0.1225, tilt 23°
+I checked D435-sized housings (90 × 25 × 25 mm) against the arm and head meshes, at 23° tilt:
+
+| x (m) | Gap to arm | Arm in view |
+|---|---|---|
+| 0.2203 (URDF) | none, overlaps | 41% |
+| 0.27 | 3 mm | 0% |
+| 0.28 | 12 mm | 0% |
+| **0.29** | **22 mm** | **0%** |
+| 0.30 | 32 mm | 0% |
+
+- 0.29 is **7 cm forward of the URDF**, the smallest round value with about 2 cm for a bracket and cable. Neither arm nor head is in
+  view from 15° to 30° tilt.
+- `y = 0.0175` because the D435's depth origin is its **left** imager, 17.5 mm from the housing centre (`realsense2_description`).
+- At 23° the first visible floor is 0.37 m ahead of the lens, against 0.74 m at the URDF's 2.9°. About two thirds of the image is
+  floor within 2 m, instead of one third. The ground under the feet is still never visible, so the GRU is still needed.
+
+This is a starting value. The bracket decides the real one, and calibration measures it: the floor-plane fit gives height, pitch and
+roll; x and y come from a tape measure. Randomisation of ±1 cm / ±2° covers the rest.
+
+### A realistic camera model that lines up with the sensor
+I inspected the `realsense_d435.usd` we have. It is a detailed mesh, but not usable as it is:
+
+| Property | In our file | Needed |
+|---|---|---|
+| Built-in rotation | 90° turn **plus about 20° of tilt** | None: +X is the viewing direction, +Z up |
+| Up axis and units | Y-up, millimetre values labelled as centimetres | Z-up, metres |
+| Origin | Neither the housing centre nor the lens | The depth origin (left imager) |
+| Colour | No material, so plain grey | Aluminium body, dark glass front |
+
+- **New asset:** `resources/realsense_d435/d435.usd`, converted by a small script from the official D435 mesh in Intel's
+  `realsense2_description`. Its offset from the lens is documented, so nothing is aligned by eye. If that mesh or its licence does not
+  suit, I correct our current file instead.
+- **One pose drives both:** the sensor and the model read the same mount values, so they cannot drift apart.
+- **Where you see it:** in `play.py` by default, next to the pose marker. Training leaves it out, since it has no effect on physics or
+  ray-cast depth. MuJoCo shows a simple box of the same size at the same pose.
+- **Alignment tests:**
+  - the front glass faces along the camera axis within 0.5°, and the left lens sits within 2 mm of the depth origin;
+  - both still hold while the robot turns and pitches;
+  - the `rtx` depth image is the same with and without the model, so the camera never sees its own housing.
+
+---
+
+## Part 3. Modelling the RealSense in Isaac
+
+| Real D435 property | How it is modelled |
+|---|---|
+| Depth is measured along the optical axis | `distance_to_image_plane`, never `distance_to_camera` |
+| Origin is the left imager | The mount pose *is* the depth frame; the housing is placed relative to it |
+| Lens (~87° × 58°) | Built from a 3×3 intrinsic matrix scaled to 106×60. Nominal first, then your camera's factory values from `rs-enumerate-devices -c` |
+| Too close = no reading | Near limit applied in our depth code. The render near plane stays at 0.01 m: Isaac Lab warns that a larger one shifts the camera forward, and the stairs config used 0.28 |
+| Error grows with distance² | Stereo formula `σ = s·z² / (f·B)`, B = 50 mm: about 4 mm at 1 m and 14 mm at 2 m for an assumed s = 0.08 px |
+| Holes, edge dropouts | Random patches and dropout at depth jumps |
+| Frame rate and delay | Inside the depth term. Rendering runs at 50 Hz, so a sensor period of 1/30 s would really give 25 Hz |
+
+- **Latency:** my earlier 30-60 ms was a guess. The parkour Go2 config trains with 80-142 ms and a 10 Hz refresh, so the default range
+  becomes 40-140 ms until you can measure it.
+- **Two interchangeable backends:**
+  - **`raycast` (training default):** Isaac Lab's `RayCasterCamera`. It casts rays at the terrain mesh, needs no renderer or
+    `--enable_cameras`, and its docs describe it as faster. It sees only terrain, which is valid here because the arm and head are
+    out of view.
+  - **`rtx` (checks and play):** `TiledCamera`, which sees the robot too.
+  - Both must give the same image at the same pose. That is also the strongest test that the mount is right.
+- **Isaac's own stereo sensor** (`SingleViewDepthSensor`, in our 5.1 install) has baseline and noise settings but is a single-camera
+  class, so it is at most a reference for tuning our noise.
+
+---
+
+## Part 4. Steps
+Each step is test-first, runs in the testing container, and ends in local commits.
+
+| Step | Work | Done when |
+|---|---|---|
+| **0. Clean base** (Plan 0) | Commit, integrate, test and push the pending work; create `perceptive_locomotion` | Health check green, `development` pushed, tree clean |
+| **1. Configuration** (Part 1) | Sensor file and loader, `perception:` block, CLI flags, `finalize_cfg`, `--profile` in play and sim2sim, manifest | Every existing profile resolves exactly as before (parity test); a CLI mount change reaches the sensor |
+| **2. Camera transform** (Part 2) | `camera_math.py`, mount in the base frame, new D435 model, live pose marker, calibration tool | Wall distance is correct; floor fit recovers the mount to ±5 mm / ±0.5°; model and sensor aligned; **all hold while the robot turns and pitches**. You check the view |
+| **3. RealSense model** (Part 3) | Both Isaac backends, MuJoCo depth, shared `depth_math.py`, `DepthImage` with fps, latency and noise | Both backends and MuJoCo agree within 1 cm away from edges; speed and VRAM table at 256-2048 envs |
+| **4. Terrain and rewards** | Scaled noise terrain, flat row 0, terrain-relative height and foot rewards, stumble penalty, terrain export to MuJoCo | Roughness rises per row; rewards unchanged on flat ground |
+| **5. Warm start and evaluation** | `warm_start` key, `eval_terrain.py` | iter4's actions reproduced to 1e-6; **iter4 scored on the new terrain** as the baseline |
+| **6. Train A** (blind) | `rough_a.yaml` | Flat tracking within 5% of iter4, better on rough |
+| **7. Train B** (critic sees terrain) | Critic heightmap encoder, `rough_b_critic.yaml` | At least as good as A |
+| **8. Depth network** | CNN, GRU, iter4 MLP with zeroed new inputs, export, depth policy running in sim2sim | Iteration-0 actions equal B's; export matches over 50 steps, also in MuJoCo |
+| **9. Train C** (depth) | `rough_c_vision.yaml`, then no-GRU and DeFM comparisons | Beats B on rough in Isaac **and MuJoCo**; worse when depth is zeroed |
+| **10. Deploy** | RealSense stream, deploy profile, fallback to the blind policy | Rig tests per `Checklist.md` |
+
+**Isaac Lab / RSL-RL details these steps must handle** (found by reading the installed code):
+- The stock random-rough terrain ignores difficulty, and the generator's first row is not quite flat. Both need small custom classes.
+- Uniform coverage needs the generator's ordered grid with the level curriculum switched off.
+- A 40 s walk crosses several tiles, so evaluation must score the tile under the robot, not the spawn tile.
+- RSL-RL crashes if only the actor is recurrent, unless the critic returns a dummy hidden state.
+- The teacher-student fallback needs a custom student class, because the stock one rejects images.
+
+**Training time:** A is about 10 h for 5000 iterations at iter5's measured ~7 s/iteration, plus ray-caster cost. I can't estimate C until
+step 3's speed table exists.
+
+## What I need from you
+| When | What |
+|---|---|
+| Before the bracket is fixed | Whether x ≈ 0.29 m, 23° is mountable in front of the arm |
+| Any time | `rs-enumerate-devices -c` output (lens values and supported frame rates) |
+| **Before step 9** | ~30 depth frames of a flat floor with the robot standing, plus tape-measured x and y. The long C run waits for this, since the policy is tied to its camera pose |
+
+## Working rules
+- **Training launches are yours.** I run smoke tests and give you the command.
+- **Git:** the `development` push in Plan 0 is the only push this plan covers. Commits on `perceptive_locomotion` stay local until you
+  ask, and I ask before merging or deleting any branch.
+- **No edits under `src/env/` in this checkout during a run.** I use a separate git worktree then.
+
+## Verification
+- **Each step:** host `pytest`, container tests with `RUN_ISAAC_TESTS=1`, pre-commit.
+- **Blind unaffected:** `profile-isaac-resolution` parity stays green and iter4's evaluation numbers are unchanged.
+- **End to end:** iter4, A, B and C on one fixed `eval_terrain.py` course, plus `run_sim2sim_eval.sh --profile` on flat and rough ground.
+- **Health check:** a new `perception-isaac` case holds the camera, model-alignment, backend and terrain tests, and the existing stage
+  cases gain depth variants as each stage supports them.
+
+---
+
+# Part 5. Design detail
+
+Written 2026-12-14, corrected 2026-12-16, merged into this file from the earlier design document. Section numbers (§) refer to this part.
+Supersedes `docs/vision_staircase_plan.md` on `feature/stairs` for the current scope.
+Source: `Go2_Visual_Terrain_Locomotion_Plan.pdf` (project plan), refined in review.
+
+### Background
+The project plan (`Go2_Visual_Terrain_Locomotion_Plan.pdf`) adds forward-facing RealSense depth to the Go2 policy. Scope for
+now is **walking on plain and irregular surfaces using perception. Stairs are out of scope** and come later.
+
+The starting checkpoint is iter4 (`models/11_18_26_iter4_realistic/model_24999.pt`):
+- 47-input actor, 50-input critic, MLP [256,512,128] with ELU;
+- kp40/kd0.8, raw observations (normalisation off).
+
+Work packages:
+- **A:** terrain-relative heights, stronger foot rewards, terrain from perfectly flat to extreme rough with equal coverage.
+- **B:** a privileged critic with a terrain map, usable as a teacher.
+- **C:** the actor gets the depth image.
+- **D:** configure the network: pretrained CNN options, CNN + GRU + MLP, with iter4 weights reused for the MLP.
+- **E:** train and test with the existing software suite.
+- Also: how often the RealSense can provide visual feedback, given the 50 Hz policy (§3).
+
+Decisions so far:
+- **Camera:** the arm stays on the robot, so the camera moves forward of it and is tilted clearly down (§2). The real pose is still
+  to be measured.
+- **Compute:** undecided.
+- **Training:** direct PPO, with teacher-student only behind a gate.
+
+### 1. Where the perception work stands
+Everything is on `feature/stairs` (`4501f1f` "WIP snapshot", then the `src/` layout merge `b8cc07a`). The design note is
+`docs/vision_staircase_plan.md`. **No perception policy has ever been trained**: there are no `logs/rsl_rl/*stairs*|*vision*` runs as of 2026-12-14.
+
+| Piece | State |
+|---|---|
+| Stairs env `quadruped_go2_locomotion_stairs_env_cfg.py` | Stair-only terrain. Out of scope now, but its camera and observation pieces are reusable. |
+| D435 camera (`TiledCameraCfg`) | Intrinsics match the D435f (87° HFOV, 424×240 rendered at 106×60), 30 Hz, `distance_to_image_plane`. |
+| **Camera mount** | **Unresolved.** The placeholders `(0,0,0.1)` on `Head_upper` with a 30° tilt were never checked. Two likely causes of the October confusion: the pose marker read `camera.data.quat_w_world`, which keeps the startup pose unless `update_latest_camera_pose=True`, and the RealSense USD appears to have about 20° of tilt built in. Both are checked in step 2 of the plan. |
+| `mdp.DepthImage`, `modules/vision_actor_critic.py` (3-conv `DepthEncoder`, zero-column `load_blind_weights`), `modules/exporter.py`, `play.py` depth viewer, `train.py --warm_start`, height-scan critic group | Written but never run end to end. There is no GRU. |
+
+- **Built for the old baseline:** it targets the October 50-dim blind policy and predates "profile is the configuration".
+  - Its critic uses `generated_commands`, not `commands_obs`.
+  - Its history and gain defaults are now the stacked 288-dim setup.
+- **Plan for it:** port the reusable pieces with tests. Don't merge the snapshot.
+- **A bug on `development` that matters for any non-flat terrain:**
+  - `base_height_l1_pitch` (`mdp/rewards.py:133`), `foot_swing_clearance` (`:392`) and `foot_lift_exp` all use **world z**.
+  - On rough ground that rewards and penalises the wrong thing.
+
+### 2. Camera mount
+**Starting pose, `base` to the depth origin: x 0.29, y 0.0175, z 0.1225 m, 23° down, no roll or yaw.** The sweep behind it is in
+Part 2. It is a placeholder until calibration (item 4).
+
+0. **Reference values from a community URDF**, checked against the source. They are not used directly, because in our robot model this
+   position is inside the arm's base link: `abizovnuralem/go2_ros2_sdk`, `master`,
+   `go2_robot_sdk/urdf/go2_with_realsense.urdf`, a plain URDF with fixed joints, fetched 2026-12-14.
+
+   | Joint | Parent -> child | xyz (m) | rpy (rad) |
+   |---|---|---|---|
+   | `Head_upper_joint` | `base_link` -> `Head_upper` | 0.285, 0, 0.01 | 0, 0, 0 |
+   | `camera_mount_joint` | `Head_upper` -> `camera_mount_link` | -0.0647, 0, 0.07 | 0, 0, 0 |
+   | `realsense_d435i_joint` | `camera_mount_link` -> `camera_link` | 0, 0, 0.0425 | 0, 0.05, 0 |
+
+   - **Composed `base_link` -> `camera_link`:** (0.2203, 0, 0.1225) m, pitched 2.9° down.
+   - **Gaps in the file:**
+     - `camera_link` uses the ROS body convention (x forward);
+     - there are no optical or depth frames. In Intel's `realsense2_description`, `camera_link` is the nominal depth frame, at the
+       left imager, 17.5 mm to the left of the housing centre;
+     - the `front_camera` link is an unrelated placeholder.
+   - **What it would see at 2.9°:**
+     - The camera sits about 0.46 m above flat ground.
+     - With the ~58° vertical FOV, the lowest ray meets the ground about 0.74 m ahead of the camera, roughly 0.75 m ahead of the
+       front feet.
+     - At 1 m/s that is about 0.75 s of preview, but the patch under the feet is never in view. Memory (the GRU) therefore
+       matters even on rough ground.
+     - At our 23° the first visible floor is about 0.37 m ahead of the lens.
+   - **Checks:**
+     - Isaac: the USD `Head_upper` offset from `base` equals (0.285, 0, 0.01), which confirms USD `base` = URDF `base_link`.
+     - Pure test: composing the three joints reproduces the mount above.
+1. **One configuration, in the base frame.** The mount (x, y, z, roll, pitch, yaw) is written once, in
+   `src/common/sensors/d435_front.yaml`, and read by training, play, sim2sim and deploy.
+   - The sensor uses Isaac Lab's `world` offset convention (+X forward, +Z up), so there is no hand-written OpenGL quaternion.
+   - `mdp/camera_math.py` holds the remaining pose maths as pure functions.
+2. **Pure tests:** zero mount looks along +X with image-up on +Z; pitch θ gives the axis (cosθ, 0, −sinθ); roll and yaw follow
+   REP-103.
+3. **Isaac test on the depth tensor, not the mesh** (`src/env/tests/test_camera_isaac.py`, `RUN_ISAAC_TESTS=1`):
+   - the centre pixel facing a wall at a known distance matches the analytic z-depth;
+   - a floor-plane fit recovers the camera height and pitch to ±5 mm / ±0.5°;
+   - both hold while the robot turns and pitches.
+4. **Hardware calibration** (`src/deploy/tools/calibrate_camera_mount.py`):
+   - Stand the robot on a flat floor in its default pose and record about 30 depth frames.
+   - Fit the floor plane with RANSAC to get camera height, pitch and roll, using the same fit code as test 3.
+   - Take x and y from a tape measure, with the starting pose above as the prior.
+   - Output the mount block for the shared sensor file.
+5. **Extrinsics randomisation:** ±1 cm / ±2° per env at reset, ramped by `difficulty_scale`.
+6. **Self-occlusion:** at the starting pose neither the arm nor the head is in view from 15° to 30° tilt (computed from the meshes, with
+   the arm in its default pose). Confirm it in the `rtx` view.
+7. **D435 model:** a new asset made from Intel's official mesh, shown in Play only and driven by the same mount values as the sensor.
+
+### 3. Visual feedback rate from the RealSense
+- **Depth modes and frame rates** (Intel D400 datasheet, USB 3):
+  - **Up to 90 fps:** the low and medium modes, including 848×480. Datasheet and third-party sources disagree on exactly which
+    small modes reach 90 fps, and no source found confirms 480×270 or 424×240 at 90 fps.
+  - **Up to 30 fps:** 1280×720.
+  - **USB 2:** cuts these further.
+  - **Confirm on the actual unit:** run `rs-enumerate-devices --compact` over the actual USB port. The firmware and the port decide what
+    is available.
+- **What this means at a 50 Hz policy (20 ms per step):**
+
+  | Camera | New frame every | Frame age at a policy step (excl. pipeline latency) |
+  |---|---|---|
+  | 30 fps | 1.67 steps | 0 to 33 ms (frames repeat on about 40% of steps) |
+  | 60 fps (recommended) | ~1 step | 0 to 17 ms |
+  | 90 fps | <1 step | 0 to 11 ms (max exposure about 11 ms, so noisier in dim light) |
+
+- **Recommendation:** 60 fps at 848×480 (a 90 fps-capable mode), downsampled onboard to the policy resolution. That gives a fresh
+  frame on almost every policy step and leaves exposure headroom.
+- **The effective visual rate** is the minimum of the camera fps and the rate at which the encoder can run on the deploy computer.
+  - The encoder runs once per new frame and its latent is cached, so the GRU always steps at 50 Hz.
+  - In sim, the frame rate is modelled inside the depth observation term. Sensors update on the 50 Hz render step, so
+    `update_period` = 1/30 s would really give 25 Hz.
+- **Latency is the bigger factor.** We have no measurement yet. The `ZiwenZhuang/parkour` Go2 config trains with
+  80 to 142 ms and a 10 Hz refresh, so the default training range is **40 to 140 ms** until ours is measured.
+  - **Hardware measurement:** compare the frame metadata timestamps (sensor timestamp vs arrival) with the policy-step
+    clock, and log the distribution of frame ages.
+  - **Sim model:** per-env depth latency randomised over the measured range, in policy steps, with the existing
+    `DelayedJointPositionAction` ring-buffer pattern. The camera fps is also a profile parameter, so training can randomise over
+    {30, 60} fps if the deploy computer turns out slower.
+
+### 4. Training plan (stairs out of scope)
+All phases use the iter4 architecture block in the profile, the same block as `iter5_gait_yaw.yaml`: history 1, `command_dim` 5,
+pinned height 0.337, raw joint_vel noise 1.5, kp40/kd0.8.
+
+#### A: terrain-relative rewards, stronger foot terms, flat to extreme rough
+- **Terrain-relative measurements:**
+  - **Base height:** base z minus the mean of a ray-cast patch under the base. The height scanner is used for the reward only,
+    never as an actor observation.
+  - **Foot terms:** `foot_lift_exp` and `foot_swing_clearance` use foot z minus the terrain height under each foot, from a
+    one-ray `RayCaster` per foot.
+  - **Implementation:** the maths goes in pure helpers in `mdp/terrain_relative.py`. A test proves each term equals today's
+    formula on flat ground, so iter4 and iter5 are unaffected.
+- **Stronger foot terms:**
+  - raise the `foot_swing_clearance`, `foot_sliding` and `foot_lift` weights (starting from iter5's −3.0 / −3.0 / 1.0, then tuned);
+  - add a **foot-stumble** penalty: horizontal contact force greater than k× vertical, Isaac Lab's standard rough-terrain term.
+  - All of these are profile weights.
+- **Terrain:** one generator (`terrain_type: generator`), stair-free. Isaac Lab needs two small custom classes for this:
+  - its random-rough terrain ignores difficulty, so we need a scaled version;
+  - its generator's first row is not quite flat, so a subclass spaces the rows as `row / (num_rows - 1)`.
+  - **Sub-terrains, equal proportions:**
+    - `random_rough` (height-field uniform noise);
+    - `discrete_obstacles` (low blocks);
+    - `wave`;
+    - `pyramid_slope` (gentle slopes).
+  - **Difficulty:** every sub-terrain scales with its row, and **row 0 is perfectly flat for all of them**. The rows are evenly
+    spaced from 0 to 1.
+  - **Starting maxima ("extreme"), all profile values:**
+    - noise ±6 cm with 1 cm steps;
+    - obstacles up to 10 cm;
+    - wave amplitude up to 10 cm;
+    - slopes up to 0.3 rad.
+  - **Equal coverage:** the generator builds its ordered grid (`curriculum=True`) while the `terrain_levels` term is off and
+    `max_init_terrain_level=None`. Envs then spawn uniformly over every row and column, so flat and extreme are equally
+    represented, as required.
+  - **Optional curriculum:** a profile switch, `terrain_sampling: uniform|curriculum`, can instead turn on `terrain_levels_vel`
+    if uniform spawning stalls early learning.
+- **Network:** unchanged (47/50), so A starts from iter4 through the profile's `warm_start` key, with `difficulty_scale: 1.0`. iter4's saved terrain
+  levels are not restored.
+- **Gates:**
+  - flat-ground tracking within 5% of iter4 (`run_sim2sim_eval.sh --profile`);
+  - success and tracking per difficulty bin recorded with `eval_terrain.py` (§6). This is the **blind baseline**.
+
+#### B: privileged critic with a terrain map
+- **Critic inputs:** the 50 proprio inputs, plus a **yaw-aligned local heightmap** (17×11 points, 1.6×1.0 m at 0.1 m, measured
+  relative to the base), foot contact states (4) and foot clearances (4).
+- **Heightmap encoder:** a small CNN, `critic_terrain_encoder: cnn`. The plain MLP option, `mlp`, is the fallback if the CNN
+  slows value learning.
+- **Warm start:** iter4/A critic weights go into the 50 proprio columns, the new columns start at zero, and the actor is
+  untouched.
+- **Teacher variant:** the same config with `actor_privileged: true` adds the heightmap to the **actor** too, initialised from
+  zero-padded columns.
+  - It is trained only if the gate in C fires, and then serves as the teacher for distillation.
+  - It never goes to hardware.
+- **Gate:** at least as good as A on rough bins, and value loss converges faster.
+
+#### C: actor sees depth
+- **Model:** the depth encoder + GRU + iter4 MLP from §5, warm-started from B, with the critic from B.
+- **Two phases in one profile:**
+  1. `freeze_backbone: true` for about 300 iterations, so only the encoder, GRU and the new first-layer columns learn;
+  2. joint training at lr 3e-4.
+- **Depth randomisation in the observation term,** ramped by `difficulty_scale`:
+  - noise that grows as z²;
+  - pixel dropout and rectangular holes;
+  - dropout at depth edges;
+  - latency and fps (§3);
+  - extrinsics jitter.
+- **Ablations, all profile switches:** `memory: none` (feed-forward, K=3 frames) vs `gru`, and depth zeroed.
+- **Gates:**
+  - beats B's blind actor on the rough bins;
+  - zeroing depth hurts, which proves the depth is used;
+  - the stress condition stays within 10 percentage points of clean.
+- **Fallback, fixed now:** if C runs at less than 1/4 of B's throughput, or misses its gate after 3000 iterations, train the B
+  teacher and distil it into the depth+GRU student, then fine-tune with PPO. RSL-RL 3.1.2's `StudentTeacherRecurrent` accepts only
+  1D observations, so this needs a custom student class.
+
+### 5. D: network configuration
+```
+actor (deployable):
+  proprio 47 (iter4 layout, raw) ───────────────────────────────────────────────────┐
+  depth → encoder (small_cnn | defm_*) → Linear → 128 → GRU(128→64) → z (64) ──────┴→ [47 | 64] → iter4 MLP 256-512-128 → 12
+critic (training only):
+  proprio 50 + contacts 4 + clearances 4 ──────────────────────────────┐
+  heightmap 17×11 → CNN → 32 ──────────────────────────────────────────┴→ iter4 critic MLP (first layer expanded) → V
+```
+- **Pretrained encoders (surveyed 2026-12-14):**
+  - **DeFM** (ETH RSL, arXiv 2601.18923, accepted to T-RO; Apache-2.0; `pip install defm` or
+    `torch.hub leggedrobotics/defm:main`; weights on Hugging Face `leggedrobotics/defm`):
+    - Self-supervised on 60M **depth** images.
+    - 12 variants; the small distilled CNNs are EfficientNet-B0 (3.0M), RegNetY-400MF (4.1M) and ResNet-18 (11.7M).
+    - Jetson Orin, PyTorch, 224×224, batch 1: 21 ms, 25 ms and 8.7 ms respectively. That is without TensorRT, which would be
+      faster.
+    - Input is metric depth through their `preprocess_depth_image` helper (3-channel log encoding; H and W multiples of 32).
+    - Output is a pooled global feature plus a stride-16 feature map.
+    - Frozen DeFM came within 0.3 percentage points of a CNN trained from scratch on ANYmal ladder climbing.
+    - **Best candidate.**
+  - **MGDP** (arclab-hku): no released checkpoints, no license file, Isaac Gym only. **Not usable.**
+  - **Extreme Parkour / egocentric-vision works:** Isaac Gym / legged_gym, encoders trained per robot inside the policy. There is
+    no standalone depth encoder to reuse.
+  - **ImageNet ResNet-18 with the first conv averaged to 1 channel:** a baseline only.
+- **Encoder options,** set by profile `agent.policy.encoder`:
+  - **`small_cnn`:** the 3-conv `DepthEncoder` from `feature/stairs`, input 1×60×106, trained from scratch. The default and the
+    cheapest.
+  - **`defm_resnet18` / `defm_effnet_b0`:**
+    - **Frozen backbone:** at 128×224 (multiples of 32), with only the projection trained. Weights are downloaded once into
+      `src/env/quadruped_go2_locomotion/resources/pretrained/`, git-ignored, with a fetch script like `fetch_go2_model.sh`.
+    - **Features precomputed:** because the backbone is frozen, its features are computed inside the observation term under
+      `no_grad`. The rollout buffer then stores features, not images, so memory stays small (images at 224 px for 1024 envs
+      would take about 7 GB in float32).
+    - **Fine-tuning** the backbone is a later option, behind a profile flag.
+  - **Decision rule,** fixed before any results:
+    - Pick DeFM only if it beats `small_cnn` on the C rough-bin success (stress condition) by at least 5 percentage points,
+      beyond the seed spread.
+    - It must also meet the deploy latency budget once the computer is chosen.
+    - Otherwise keep `small_cnn`.
+- **Fusion and iter4 reuse (`PerceptiveActorCritic`,** `src/env/quadruped_go2_locomotion/modules/perceptive_actor_critic.py`):
+  - The actor MLP layers 2, 4 and 6 and `log_std` are copied from the iter4/B checkpoint.
+  - `actor.0.weight` goes from 256×47 to 256×111: the 47 columns are copied, the 64 new ones are zero, and the bias is copied.
+  - At iteration 0 the output equals iter4's to 1e-6.
+  - The critic is treated the same way.
+  - The warm start asserts that the proprio width is 47.
+- **Recurrence on RSL-RL 3.1.2,** which has no CNN modules but does have recurrent PPO plumbing:
+  - The module sets `is_recurrent=True` and implements `act(obs, masks, hidden_state)`, `evaluate(...)`, `get_hidden_states()`
+    and `reset(dones)`.
+  - It uses `rsl_rl.networks.memory.Memory(type="gru")` on the visual latent only.
+  - The critic is not recurrent, but RSL-RL's storage crashes on a `None` critic state. The module returns a dummy one, and
+    `(None, None)` before the first step.
+  - In recurrent minibatches the proprio inputs are un-padded with the same masks as the GRU output, and the padded 5D depth is
+    flattened before the encoder.
+- **Settings:**
+  - observation normalisation stays off (iter4 trained raw);
+  - depth is normalised in the term (near 0.28 m, far 2.0 m, invalid = far);
+  - all sizes (latent, GRU hidden, depth resolution, K) are profile values;
+  - `_check_architecture_is_constant` extends to `agent.policy.*`, except `freeze_backbone`.
+- **Export:** two-input ONNX/JIT (`proprio`, `depth` or `features`), with the GRU hidden state as explicit input and output.
+
+### 6. E: train and test with the existing suite
+- **Tasks:**
+  - `Quadruped-Locomotion-Go2-Rough` (A, B: terrain, no camera);
+  - `Quadruped-Locomotion-Go2-Rough-Vision` (C: same plus camera; `--enable_cameras` only with the `rtx` backend);
+  - each with a `-Play` variant.
+  - Everything else is selected by the profile. A profile without a `perception:` block is blind.
+- **Depth backends:** `raycast` (`RayCasterCamera`, terrain only, no renderer) is the training default; `rtx` (`TiledCamera`, sees the
+  robot too) is for checks and play. Both must give the same image at the same pose.
+- **Profiles:** `src/training/profiles/rough_a.yaml`, `rough_b_critic.yaml` and `rough_c_vision.yaml`, run with
+  `train.sh --profile ...`, phases and batching exactly as today.
+  - New profile key `warm_start: {checkpoint, difficulty_scale}`, checked by the loader (file exists, widths match via
+    `check_profile.py`). It applies only to a fresh run, not a resume, and replaces hand-seeding run folders.
+  - Derived values (camera offset, intrinsics, frame period in steps) are computed by one `finalize_cfg(env_cfg)`. It is called
+    after Hydra in `train.py`, `play.py` and `profile_resolve.py`, because `__post_init__` runs before the overrides. Unit-tested:
+    an override of the mount pitch must change the sensor offset.
+- **Pre-flight:** `check_profile.py` is extended to cover the depth or feature shape, the policy class and the GRU size vs the
+  checkpoint.
+- **Evaluation:**
+  - `src/play/eval_terrain.py` follows `eval_velocity_tracking.py`: fixed seed and a deterministic course of difficulty bins
+    {0, 0.25, 0.5, 0.75, 1.0} × each sub-terrain. A 40 s walk crosses several tiles, so scores go to the tile under the robot.
+  - Metrics: success, falls, tracking error, foot stumbles, clearance, torque.
+  - Conditions: clean, training-augmented, stress, and depth zeroed.
+  - Results go to a CSV in the run folder.
+- **Play:** `play.py` with the depth viewer, plus the vision export branch, ported.
+- **sim2sim:**
+  - Keep `run_sim2sim_eval.sh --profile` for the flat non-regression.
+  - Add MuJoCo depth rendering (`mujoco.Renderer` depth mode) from the same sensor file, on a height field exported from the Isaac
+    terrain, so perception gets a second simulator check before hardware.
+- **Deploy:**
+  - `src/deploy/realsense_stream.py`: pyrealsense2 at the chosen fps; preprocessing imported from the shared `depth_math.py` in `src/common/`;
+    frame timestamps logged.
+  - `src/deploy/profiles/go2_rough_vision.yaml`.
+  - It names the same sensor file as training. The exported `policy_manifest.yaml` records the settings the policy was trained with,
+    and a mismatch is refused.
+  - Fallback to the A/B blind policy if depth is stale (over 200 ms) or mostly invalid. Both use the same proprio layout.
+- **Healthcheck:** pure tests in `unit`; Isaac camera and shape tests as a new `perception-isaac` case. Runs happen in the testing
+  container, never in the live training container.
+- **Branching and docs:**
+  - Commit the current uncommitted iter5 and profile work on `development` first, push it, then branch `perceptive_locomotion` from
+    `development`.
+  - Port from `feature/stairs` one piece per commit, with tests.
+  - This file replaces `vision_staircase_plan.md`.
+  - Add a CLAUDE.md "Perception" paragraph.
+  - Each curated perception model's `SUMMARY.md` records the mount, fps, encoder and warm-start parent.
+
+### Verification
+- **T1 Camera maths (pure):** the quaternion axes are correct; the URDF chain composes to (0.2203, 0, 0.1225, pitch 0.05); the
+  floor fit recovers a synthetic mount.
+- **T2 Terrain-relative rewards (pure):** they equal today's formulas on flat ground and differ correctly on a synthetic bump.
+- **T3 Recurrent PPO plumbing (pure torch):**
+  - a fake env with 4D depth through the real RSL-RL `PPO` and `RolloutStorage`;
+  - hidden states reset on `dones`;
+  - epoch-0 minibatch log-probs equal the rollout log-probs.
+- **T4 Warm start (pure):** `PerceptiveActorCritic` loaded from iter4 equals iter4's actions to 1e-6 for every encoder and memory
+  option; gradients are non-zero after one step; frozen parameters do not change.
+- **T5 Isaac:**
+  - the camera wall and floor test;
+  - the terrain generator really gives a flat row 0 and evenly spread difficulty;
+  - obs shapes for both tasks;
+  - every new profile resolves through Hydra.
+- **T6 Export:** JIT and ONNX equal the in-memory policy over a 50-step sequence, hidden state included.
+- **T7 Smoke runs:** 50 iterations each for A, B and C. At iteration 0 the flat-bin reward is near iter4's.
+- **T8 Hardware, before C training:**
+  - `rs-enumerate-devices` confirms the modes;
+  - the frame-age distribution is measured at the chosen fps;
+  - calibration agrees with a tape measurement to ±1 cm / ±1°.
+- **Commits** only after tests pass (CLAUDE.md).
+
+### References
+- Community Go2 + RealSense URDF: https://github.com/abizovnuralem/go2_ros2_sdk/blob/master/go2_robot_sdk/urdf/go2_with_realsense.urdf
+- DeFM: https://de-fm.github.io, https://huggingface.co/leggedrobotics/defm, arXiv 2601.18923
+- MGDP: https://arclab-hku.github.io/MGDP, https://github.com/arclab-hku/MGDP
+- Extreme Parkour: https://github.com/chengxuxin/extreme-parkour
+- Legged Locomotion in Challenging Terrains using Egocentric Vision: https://arxiv.org/abs/2211.07638
+- Intel RealSense D435 specifications: https://www.intel.com/content/www/us/en/products/sku/128255/intel-realsense-depth-camera-d435/specifications.html
+- RealSense D400 series datasheet (image formats table): https://www.mouser.com/pdfdocs/Intel_D400_Series_Datasheet.pdf
+- RSL-RL: https://github.com/leggedrobotics/rsl_rl
