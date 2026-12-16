@@ -13,11 +13,8 @@ from __future__ import annotations
 
 import math
 import os
+import subprocess
 from typing import Any
-
-import yaml
-
-import sensor_config
 
 MANIFEST_NAME = "policy_manifest.yaml"
 # What must match between training and the run. Noise and latency are training randomisation, and the backend is only
@@ -35,6 +32,18 @@ class ManifestError(RuntimeError):
     """The policy must not be run with this configuration."""
 
 
+def git_commit() -> str | None:
+    """Short hash of this checkout's HEAD, or None when git cannot tell (no repo, no git)."""
+    try:
+        out = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--short", "HEAD"],
+            capture_output=True, check=True, timeout=30, text=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.strip() or None
+
+
 def manifest_path(policy_path: str) -> str:
     return os.path.join(os.path.dirname(policy_path), MANIFEST_NAME)
 
@@ -44,6 +53,8 @@ def write(policy_path: str, *, checkpoint: str, depth: dict | None, git_commit: 
     manifest: dict[str, Any] = {"kind": "depth" if depth else "blind", "checkpoint": checkpoint, "git_commit": git_commit}
     if depth:
         manifest["depth"] = depth
+    import yaml
+
     path = manifest_path(policy_path)
     with open(path, "w") as f:
         yaml.safe_dump(manifest, f, sort_keys=False)
@@ -56,6 +67,10 @@ def check(policy_path: str, sensor: str | None) -> None:
     Raises:
         ManifestError: with every mismatch listed.
     """
+    import yaml
+
+    import sensor_config
+
     path = manifest_path(policy_path)
     if not os.path.isfile(path):
         if sensor is None:

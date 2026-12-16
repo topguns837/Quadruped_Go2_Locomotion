@@ -19,6 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import cli_args  # isort: skip
 import model_paths  # isort: skip
 import policy_interface  # isort: skip
+import policy_manifest  # isort: skip
+import profile_args  # isort: skip
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
@@ -46,6 +48,15 @@ parser.add_argument(
     help=(
         "A src/deploy/profiles/ name or YAML path: play the model it points at (unless --checkpoint or a logs flag "
         "selects another) and report where its settings differ from what that model was trained with."
+    ),
+)
+parser.add_argument(
+    "--profile",
+    type=str,
+    default=None,
+    help=(
+        "A src/training/profiles/ name or YAML path: play that profile's run with its task and, for a depth profile, "
+        "its camera. --task, --checkpoint and Hydra overrides given here win."
     ),
 )
 parser.add_argument(
@@ -109,6 +120,10 @@ cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
+try:
+    sys.argv[1:] = profile_args.expand(sys.argv[1:])
+except profile_args.ProfileArgError as e:
+    parser.error(str(e))
 args_cli, hydra_args = parser.parse_known_args()
 # always enable cameras to record video
 if args_cli.video:
@@ -343,6 +358,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     export_model_dir = os.path.join(log_dir, "exported")
     export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
     export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
+    depth_cfg = getattr(env_cfg, "depth", None)
+    policy_manifest.write(
+        os.path.join(export_model_dir, "policy.pt"),
+        checkpoint=os.path.basename(resume_path),
+        depth=depth_cfg.to_dict() if depth_cfg is not None else None,
+        git_commit=policy_manifest.git_commit(),
+    )
 
     if args_cli.manual_commands:
         cmd_term = env.unwrapped.command_manager.get_term("base_velocity")
