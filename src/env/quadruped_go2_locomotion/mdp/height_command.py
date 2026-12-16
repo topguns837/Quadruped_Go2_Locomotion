@@ -23,6 +23,20 @@ import torch
 HEIGHT_COLUMN = 5
 
 
+def pad_command(values: list[float], nominal_height: float) -> list[float]:
+    """A 6-value command from 5 or 6 values: a 5-value command (no height) gets the nominal stance height appended.
+
+    Every path that builds the manual command goes through this, including its initial value, so it is always as wide
+    as the command buffer (it was initialised 5 wide, and the first step of play.py --manual_commands, which runs
+    before the slider has written anything, failed assigning it into the 6-wide buffer).
+    """
+    if len(values) == 5:
+        return [*values, float(nominal_height)]
+    if len(values) == 6:
+        return list(values)
+    raise ValueError(f"command needs 5 or 6 values, got {len(values)}")
+
+
 def sample_target_height(
     num: int, height_range: tuple[float, float] | None, nominal: float, device: str | torch.device
 ) -> torch.Tensor:

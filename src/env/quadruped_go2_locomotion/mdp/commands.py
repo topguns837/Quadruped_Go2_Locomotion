@@ -24,7 +24,7 @@ from isaaclab.utils import configclass
 from isaaclab.envs.mdp.commands.velocity_command import UniformVelocityCommand
 from isaaclab.envs.mdp.commands.commands_cfg import UniformVelocityCommandCfg as _UVCCfg
 
-from .height_command import sample_target_height
+from .height_command import pad_command, sample_target_height
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -84,9 +84,9 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         # --manual_commands mode to replace automatic resampling with an exact, user-typed command.
         # Off by default: training and the existing random-command play mode are unaffected.
         self.manual_override = False
-        # 6 wide like vel_command_b: until the first set_manual_command, stand at the nominal height.
-        self.manual_command = torch.zeros(6, device=self.device)
-        self.manual_command[5] = self.cfg.nominal_height
+        self.manual_command = torch.tensor(
+            pad_command([0.0] * 5, self.cfg.nominal_height), device=self.device, dtype=torch.float32
+        )
 
     @property
     def command(self) -> torch.Tensor:
@@ -161,10 +161,7 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
 
         A 5-value list (no height) keeps the nominal stance height, so older callers still work.
         """
-        if len(values) == 5:
-            values = [*values, float(self.cfg.nominal_height)]
-        if len(values) != 6:
-            raise ValueError(f"manual command needs 5 or 6 values, got {len(values)}")
+        values = pad_command(values, self.cfg.nominal_height)
         self.manual_command = torch.tensor(values, device=self.device, dtype=torch.float32)
 
     def _update_command(self):

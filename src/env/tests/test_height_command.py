@@ -60,6 +60,31 @@ class SampleTargetHeight(unittest.TestCase):
 
 
 @unittest.skipIf(torch is None, "torch not available on this interpreter")
+@unittest.skipIf(torch is None, "torch not available on this interpreter")
+class PadCommand(unittest.TestCase):
+    """A manual command may arrive with 5 values (no height) or 6; the command buffer is always 6 wide."""
+
+    def test_five_values_get_the_nominal_height_appended(self):
+        self.assertEqual(hc.pad_command([0.1, 0.2, 0.3, 0.4, 0.5], 0.337), [0.1, 0.2, 0.3, 0.4, 0.5, 0.337])
+
+    def test_six_values_pass_through_unchanged(self):
+        self.assertEqual(hc.pad_command([0, 0, 0, 0, 0, 0.3], 0.337), [0, 0, 0, 0, 0, 0.3])
+
+    def test_the_initial_all_zero_command_is_six_wide_at_the_nominal_height(self):
+        # the value a manual-override term holds before the slider writes anything (play.py steps before that)
+        self.assertEqual(hc.pad_command([0.0] * 5, 0.337), [0.0, 0.0, 0.0, 0.0, 0.0, 0.337])
+
+    def test_any_other_width_is_an_error_naming_the_widths(self):
+        for bad in ([], [0.0] * 3, [0.0] * 4, [0.0] * 7):
+            with self.subTest(n=len(bad)), self.assertRaisesRegex(ValueError, "5 or 6"):
+                hc.pad_command(bad, 0.337)
+
+    def test_the_input_list_is_not_modified(self):
+        values = [0.0] * 5
+        hc.pad_command(values, 0.337)
+        self.assertEqual(len(values), 5)
+
+
 class AdaptiveHeightTarget(unittest.TestCase):
     def cmd(self, rows):
         return torch.tensor(rows, dtype=torch.float32)
