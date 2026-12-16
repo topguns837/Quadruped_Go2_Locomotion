@@ -14,7 +14,7 @@ from isaaclab.envs.mdp import rewards as _stock
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.utils.math import wrap_to_pi
 
-from . import diagnostics
+from . import diagnostics, gait_math
 from .height_command import adaptive_height_target
 
 if TYPE_CHECKING:
@@ -251,6 +251,8 @@ def foot_lift_exp(
     feet_body_names: list[str] | None = None,
     min_height: float = 0.05,
     contact_threshold: float = 0.5,
+    command_name: str = "base_velocity",
+    gate_on_velocity_command: bool = False,
 ) -> torch.Tensor:
     """Reward feet that are lifted to at least ``min_height`` when not in contact.
 
@@ -279,6 +281,11 @@ def foot_lift_exp(
             begins to earn reward. Defaults to 0.05 (5 cm).
         contact_threshold: Minimum contact force magnitude (N) for a body to be
             considered in contact with the ground.
+        command_name: Command term read by the gate below.
+        gate_on_velocity_command: When True the result is multiplied by 1 only while a linear or angular velocity is
+            commanded (lin_x, lin_y or ang_z non-zero) and is exactly 0 otherwise, so a standing or pitch/lean-only
+            command is never paid for foot lift. Off by default so profiles trained before the gate existed reproduce.
+            Note ``min_height`` is compared with the foot sphere CENTRE (0.022 m on the ground), not the sole.
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -320,11 +327,9 @@ def foot_lift_exp(
     foot_heights_w = asset.data.body_com_pose_w[:, feet_list, 2]  # (N, n_feet)
 
     # --- height-based reward ---
-    # height_above: positive when foot is above min_height
-    height_above = foot_heights_w - min_height  # (N, n_feet)
-    # exponent clamped to <=0: reward saturates at 1 at/above min_height instead of growing past it, and
-    # decays toward 0 (never overflows to inf) the further a foot drags below it, however far that is.
-    reward_per_foot = torch.exp(torch.clamp(height_above, max=0.0) / std)  # (N, n_feet), range (0, 1]
+    # exponent clamped to <=0 (see gait_math.foot_lift_kernel): reward saturates at 1 at/above min_height instead of
+    # growing past it, and decays toward 0 (never overflows to inf) the further a foot drags below it.
+    reward_per_foot = gait_math.foot_lift_kernel(foot_heights_w, min_height, std)  # (N, n_feet), range (0, 1]
     diagnostics.log_step(env, "reward.foot_lift_exp", reward_per_foot)
 
     # Non-contacted feet (swing phase): reward based on height above threshold
@@ -343,7 +348,52 @@ def foot_lift_exp(
     # Set contacted feet reward to 1.0 (neutral — neither reward nor penalty)
     reward_per_foot = torch.where(is_air, reward_per_foot, torch.ones_like(reward_per_foot))
 
-    return torch.mean(reward_per_foot, dim=1)
+    reward = torch.mean(reward_per_foot, dim=1)
+    if gate_on_velocity_command:
+        reward = reward * _velocity_commanded(env, command_name).float()
+    return reward
+
+
+def foot_swing_clearance(
+    env: ManagerBasedRLEnv,
+    feet_body_names: list[str],
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    target_height: float = 0.07,
+    rest_height: float = 0.022,
+    speed_scale: float = 0.1,
+    foot_radius: float = 0.022,
+) -> torch.Tensor:
+    """Penalize feet that move fast while close to the ground (dragging), only while a velocity is commanded.
+
+    Value in [0, 1] (a penalty: use a negative weight): the mean over feet of ``shortfall * tanh(speed / speed_scale)``,
+    where ``shortfall`` is how far the foot-sphere centre is below ``target_height`` as a fraction of the way up from
+    ``rest_height`` (see ``gait_math.swing_clearance_penalty``). A planted foot costs ~0, a lifted swing foot costs 0 and a
+    foot scuffing along the floor costs ~1. Unlike ``foot_sliding_exp`` it needs no contact flag, so a foot skimming just
+    above the contact threshold is penalised too. Hard-gated on lin_x / lin_y / ang_z so standing and pitch/lean-only
+    commands never see it.
+
+    Args:
+        feet_body_names: Foot rigid-body names, e.g. ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
+        target_height: Foot-sphere CENTRE height (m) at which the penalty reaches 0; 0.07 is ~4.8 cm of sole clearance.
+        rest_height: Centre height of a foot resting on the ground (the foot radius).
+        speed_scale: Contact-point speed (m/s) at which ``tanh`` reaches 0.76.
+        foot_radius: Foot collision-sphere radius, used to cancel the rolling term in the contact-point velocity.
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    feet_list, _ = asset.find_bodies(feet_body_names)
+    _ = asset.data.body_com_vel_w  # trigger timestamped buffer refresh
+    foot_vel_w = asset.data.body_com_vel_w[:, feet_list, :]  # (N, n_feet, 6): linear, angular
+    # Contact-point velocity, same formula as foot_sliding_exp: removes the w x r term a leg rotating over a planted foot
+    # would otherwise show as horizontal speed.
+    vx = foot_vel_w[..., 0] - foot_radius * foot_vel_w[..., 4]
+    vy = foot_vel_w[..., 1] + foot_radius * foot_vel_w[..., 3]
+    speed = torch.sqrt(vx**2 + vy**2)
+    foot_z = asset.data.body_com_pose_w[:, feet_list, 2]
+    penalty = gait_math.swing_clearance_penalty(foot_z, speed, target_height, rest_height, speed_scale)
+    penalty = penalty * _velocity_commanded(env, command_name).float()
+    diagnostics.log_step(env, "reward.foot_swing_clearance", penalty)
+    return penalty
 
 
 def hip_crossing_l2(

@@ -683,6 +683,24 @@ class RewardsCfg:
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
             "feet_body_names": ["FL_foot", "FR_foot", "RL_foot", "RR_foot"],
             "min_height": 0.03,  # iter2: 0.10 -> 0.03; 10 cm was unreachable so the policy skimmed/dragged instead
+            # False = pays at every command (iter4 and earlier). iter5_gait_yaw sets it True so the term is exactly 0
+            # for a standing or pitch/lean-only command and only pays while lin_x / lin_y / ang_z is commanded.
+            "gate_on_velocity_command": False,
+        },
+    )
+    # Foot clearance penalty (iter5_gait_yaw): feet moving fast close to the ground, only while a velocity is commanded.
+    # Weight 0.0 = off, so every earlier profile reproduces unchanged (Isaac Lab skips zero-weight terms).
+    # foot_lift above scores the foot-sphere CENTRE (0.022 m on the ground) against min_height=0.03, so it saturated at
+    # 94% in iter4 and gave no gradient to lift; this term penalises dragging directly. See mdp/gait_math.py.
+    foot_swing_clearance = RewTerm(
+        func=mdp.foot_swing_clearance,
+        weight=0.0,
+        params={
+            "feet_body_names": ["FL_foot", "FR_foot", "RL_foot", "RR_foot"],
+            "command_name": "base_velocity",
+            "target_height": 0.07,  # foot-sphere centre height at which the penalty hits 0 (~4.8 cm of sole clearance)
+            "rest_height": 0.022,  # centre height of a planted foot (the foot radius)
+            "speed_scale": 0.1,  # m/s contact-point speed at which tanh reaches 0.76
         },
     )
     # -- optional penalties

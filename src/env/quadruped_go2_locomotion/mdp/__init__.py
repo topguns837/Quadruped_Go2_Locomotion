@@ -34,6 +34,7 @@ from .rewards import (
     hip_crossing_l2,
     foot_sliding_exp,
     foot_lift_exp,
+    foot_swing_clearance,
     GaitDiagonalCoordination,
     stand_still_default_pose,
     action_jerk_l2,
