@@ -51,9 +51,9 @@ cases:
     timeout: 60
 
   - {id: hygiene-extension-installed, group: hygiene,
-     description: the task extension is importable and registers both gym tasks (entrypoint installed src/env),
-     cmd: "{py} -c \"import quadruped_go2_locomotion, gymnasium as g; ids = [k for k in g.registry if 'Quadruped-Locomotion-Go2' in k]; print('tasks', sorted(ids)); assert len(ids) >= 2\"",
-     expect: {contains: ["tasks \\['Quadruped-Locomotion-Go2', 'Quadruped-Locomotion-Go2-Play'\\]"]}, timeout: 300}
+     description: the task extension is importable and registers its four gym tasks (entrypoint installed src/env),
+     cmd: "{py} -c \"import quadruped_go2_locomotion, gymnasium as g; ids = [k for k in g.registry if 'Quadruped-Locomotion-Go2' in k]; print('tasks', sorted(ids)); assert len(ids) >= 4\"",
+     expect: {contains: ["tasks \\['Quadruped-Locomotion-Go2', 'Quadruped-Locomotion-Go2-Play', 'Quadruped-Locomotion-Go2-Rough-Vision', 'Quadruped-Locomotion-Go2-Rough-Vision-Play'\\]"]}, timeout: 300}
   - {id: hygiene-links, group: hygiene, description: relative links in READMEs/docs resolve,
      cmd: "{py} src/healthcheck/check_repo.py links", timeout: 120}
   - {id: hygiene-paths, group: hygiene, description: policy/scenario/script paths exist and stale names are gone,
