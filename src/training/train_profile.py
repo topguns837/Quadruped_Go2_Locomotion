@@ -39,18 +39,26 @@ from typing import Any
 
 import yaml
 
+# sensor_config lives in src/common (shared by training, play, sim2sim and deploy)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common"))
+import sensor_config  # noqa: E402
+
 # ----------------------------------------------------------------------------------------------------------------
 # Schema
 # ----------------------------------------------------------------------------------------------------------------
 
 DEFAULT_TASK = "Quadruped-Locomotion-Go2"
+DEFAULT_VISION_TASK = "Quadruped-Locomotion-Go2-Rough-Vision"
+DEPTH_BACKENDS = ("raycast", "rtx")
+_PERCEPTION_KEYS = {"sensor", "backend"}
+_DEPTH_PREFIX = "env.depth."
 TRAIN_BATCHED = "src/training/train_batched.sh"
 
 _PHASE_KEYS = {"name", "iterations", "batched", "batch_iterations", "num_envs", "seed", "overrides"}
 _TOPLEVEL_KEYS = {
     "experiment_name", "run_dir", "task", "num_envs", "seed", "dashboard", "viewer", "dashboard_output",
     "headless", "rendering_mode", "livestream", "max_fails",
-    "overrides", "num_phases", "phases",
+    "overrides", "num_phases", "phases", "perception",
 }
 RENDERING_MODES = ("performance", "balanced", "quality")
 LIVESTREAM_MODES = (1, 2)
@@ -80,10 +88,11 @@ _ARCH_PREFIXES = (
     "env.observations.",
     "env.scene.robot.actuators.",
     "env.commands.base_velocity.ranges.height",
+    _DEPTH_PREFIX,
 )
 # Training-time randomisation that also sits under env.observations: NOT architecture. play / sim2sim evaluate without
 # observation noise (the PLAY config zeroes it), so forwarding it would switch it back on.
-_ARCH_EXCLUDE_SEGMENTS = {"noise_amp", "noise"}
+_ARCH_EXCLUDE_SEGMENTS = {"noise_amp", "noise", "latency_ms"}
 _HISTORY_KEYS = ("env.observations.policy.history_length", "env.observations.critic.history_length")
 _ACTUATOR_GROUPS = ("hip_thigh", "calves")
 _GAIN_FIELDS = ("stiffness", "damping")
@@ -125,14 +134,19 @@ class TrainingProfile:
     livestream: int | None = None
     max_fails: int | None = None
     overrides: dict[str, Any] = field(default_factory=dict)  # applied to every phase (phase wins on conflict)
+    # The `perception:` block expanded into env.depth.* overrides (sensor file + backend). Empty = a blind run.
+    perception: dict[str, Any] = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------------------------------------------------
 # Loading & validation
 # ----------------------------------------------------------------------------------------------------------------
 
-def load_profile(path: str) -> TrainingProfile:
-    """Parse and validate a training-profile YAML file."""
+def load_profile(path: str, sensor: str | None = None, depth_backend: str | None = None) -> TrainingProfile:
+    """Parse and validate a training-profile YAML file.
+
+    ``sensor`` and ``depth_backend`` are the CLI's replacements for the same keys of the profile's ``perception:`` block.
+    """
     with open(path) as f:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict):
@@ -166,10 +180,19 @@ def load_profile(path: str) -> TrainingProfile:
     for i, rp in enumerate(raw_phases):
         phases.append(_parse_phase(path, i, rp, seen_names))
 
+    perception = _parse_perception(path, raw, sensor, depth_backend)
+    task = str(raw.get("task", DEFAULT_VISION_TASK if perception else DEFAULT_TASK))
+    if bool(perception) != task.endswith("-Vision"):
+        raise ProfileError(
+            f"{path}: task '{task}' " + ("is blind, but the profile has a 'perception:' block; use a -Vision task"
+            if perception else "needs a camera, but the profile has no 'perception:' block")
+        )
+
     profile = TrainingProfile(
+        perception=perception,
         experiment_name=str(raw["experiment_name"]),
         run_dir=str(raw["run_dir"]),
-        task=str(raw.get("task", DEFAULT_TASK)),
+        task=task,
         num_envs=_opt_int(path, "num_envs", raw.get("num_envs")),
         seed=_opt_int(path, "seed", raw.get("seed")),
         dashboard=_opt_bool(path, "dashboard", raw.get("dashboard"), True),
@@ -187,10 +210,46 @@ def load_profile(path: str) -> TrainingProfile:
     for src, ov in [("<global>", profile.overrides)] + [(p.name, p.overrides) for p in profile.phases]:
         for dotted in _flatten_map(ov):
             _check_override_path(path, src, dotted)
+            if not perception:
+                _refuse_depth_override(path, dotted)
     for i, phase in enumerate(profile.phases):
         _check_architecture(path, phase.name, effective_overrides(profile, i))
     _check_architecture_is_constant(path, profile)
     return profile
+
+
+def _parse_perception(path: str, raw: dict, sensor: str | None, depth_backend: str | None) -> dict[str, Any]:
+    """The ``env.depth.*`` overrides of the profile's ``perception:`` block, or {} for a blind profile."""
+    if "perception" not in raw:
+        for flag, value in (("--sensor", sensor), ("--depth_backend", depth_backend)):
+            if value is not None:
+                raise ProfileError(f"{path}: {flag} needs a depth profile; this one has no 'perception:' block")
+        return {}
+    block = raw["perception"]
+    if not isinstance(block, dict):
+        raise ProfileError(f"{path}: 'perception' must be a mapping")
+    unknown = set(block) - _PERCEPTION_KEYS
+    if unknown:
+        raise ProfileError(f"{path}: unknown key(s) {sorted(unknown)} under 'perception'; allowed {sorted(_PERCEPTION_KEYS)}")
+    name = sensor or block.get("sensor")
+    if not name or not isinstance(name, str):
+        raise ProfileError(f"{path}: perception.sensor is required (a name from src/common/sensors/, or a .yaml path)")
+    backend = depth_backend or block.get("backend", DEPTH_BACKENDS[0])
+    if backend not in DEPTH_BACKENDS:
+        raise ProfileError(f"{path}: perception.backend must be one of {list(DEPTH_BACKENDS)} (got {backend!r})")
+    try:
+        values = sensor_config.load_sensor(name)
+    except sensor_config.SensorError as e:
+        raise ProfileError(f"{path}: {e}") from e
+    return _flatten_map({"sensor": name, "backend": backend, **values}, _DEPTH_PREFIX)
+
+
+def _refuse_depth_override(path: str, dotted: str) -> None:
+    if dotted.startswith(_DEPTH_PREFIX):
+        raise ProfileError(
+            f"{path}: override '{dotted}' sets a camera value, but the profile has no 'perception:' block (a run is "
+            f"blind unless it has one)"
+        )
 
 
 def _parse_phase(path: str, idx: int, rp: Any, seen_names: set[str]) -> Phase:
@@ -260,7 +319,7 @@ def _check_architecture_is_constant(path: str, profile: TrainingProfile) -> None
             raise ProfileError(
                 f"{path}: phase '{profile.phases[i].name}' changes the architecture from phase "
                 f"'{profile.phases[0].name}': {diff}. Phases resume from each other's checkpoint, so history_length, "
-                f"command_dim, the filter cutoff and the actuator gains must be the same in every phase"
+                f"command_dim, the filter cutoff, the actuator gains and the camera must be the same in every phase"
             )
 
 
@@ -324,9 +383,10 @@ def flatten_overrides(d: dict[str, Any]) -> list[str]:
 # ----------------------------------------------------------------------------------------------------------------
 
 def effective_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
-    """The flat ``{dotted.key: value}`` overrides a phase runs with: the profile's global overrides, then the phase's own
-    (the phase wins). Values are the raw YAML values."""
-    merged = _flatten_map(profile.overrides)
+    """The flat ``{dotted.key: value}`` overrides a phase runs with: the sensor file's values (depth profiles only), then
+    the profile's global overrides, then the phase's own; later wins. Values are the raw YAML values."""
+    merged = dict(profile.perception)
+    merged.update(_flatten_map(profile.overrides))
     merged.update(_flatten_map(profile.phases[phase_idx].overrides))
     return merged
 
@@ -503,6 +563,12 @@ def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Print one phase's Hydra overrides on a single line (nothing else) for other tools, e.g. "
                              "play.py / run_sim2sim_eval.sh, then exit. Phase: --phase (default the last).")
     parser.add_argument("--phase", type=int, default=None, help="With --print_overrides: 1-based phase (default: last).")
+    parser.add_argument("--print_task", action="store_true", help="Print the profile's gym task id, then exit.")
+    parser.add_argument("--sensor", default=None,
+                        help="Depth profiles: use this camera instead of perception.sensor (a name from src/common/sensors/ "
+                             "or a .yaml path).")
+    parser.add_argument("--depth_backend", choices=DEPTH_BACKENDS, default=None,
+                        help="Depth profiles: render depth with this backend instead of perception.backend.")
     parser.add_argument("--arch_only", action="store_true",
                         help="With --print_overrides: only the architecture subset (observations, actuator gains, pinned "
                              "height), which is all play / sim2sim can apply (their configs disable the events/rewards).")
@@ -543,7 +609,14 @@ def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_cli(argv)
     parser = args._parser
-    profile = load_profile(resolve_profile_path(args.profile))
+    path = resolve_profile_path(args.profile)
+    profile = load_profile(path, sensor=args.sensor, depth_backend=args.depth_backend)
+    if not profile.perception:
+        for override in args.overrides:
+            _refuse_depth_override(path, override.lstrip("+~"))
+    if args.print_task:
+        print(profile.task)
+        return 0
     n = profile.num_phases
     if args.print_overrides:
         idx = (args.phase - 1) if args.phase is not None else n - 1
