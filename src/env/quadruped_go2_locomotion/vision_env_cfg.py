@@ -89,6 +89,8 @@ class DepthCfg:
     backend: str = "raycast"
     # Draw the D435 on the robot. Visual only; on in Play, off in training.
     show_model: bool = False
+    # Draw where the camera's rays hit the ground (ray-cast backend). On in Play, off in training.
+    show_rays: bool = False
     mount: MountCfg = MountCfg()
     intrinsics: IntrinsicsCfg = IntrinsicsCfg()
     image: ImageCfg = ImageCfg()
@@ -109,6 +111,7 @@ def build_camera_cfg(depth: DepthCfg) -> RayCasterCameraCfg | TiledCameraCfg:
             mesh_prim_paths=["/World/ground"],
             offset=RayCasterCameraCfg.OffsetCfg(pos=pos, rot=rot, convention="world"),
             data_types=["distance_to_image_plane"],
+            debug_vis=depth.show_rays,
             max_distance=_RENDER_FAR,
             pattern_cfg=PinholeCameraPatternCfg.from_intrinsic_matrix(matrix, width=width, height=height),
         )
@@ -158,4 +161,4 @@ class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionEnvCfg):
 
 @configclass
 class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
-    depth: DepthCfg = DepthCfg(show_model=True)
+    depth: DepthCfg = DepthCfg(show_model=True, show_rays=True)

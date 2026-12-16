@@ -132,3 +132,10 @@ def test_the_environment_builds_and_produces_a_depth_image():
         assert tuple(image.shape) == (2, 60, 106, 1)
     finally:
         env.close()
+
+
+@pytest.mark.parametrize(("task", "shown"), [(TASK, False), (TASK + "-Play", True)])
+def test_the_camera_rays_are_drawn_in_play_only(task, shown):
+    from quadruped_go2_locomotion.vision_env_cfg import finalize_cfg
+
+    assert finalize_cfg(resolved(task=task)).scene.depth_camera.debug_vis is shown
