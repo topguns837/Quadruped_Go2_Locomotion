@@ -134,8 +134,27 @@ def test_the_environment_builds_and_produces_a_depth_image():
         env.close()
 
 
-@pytest.mark.parametrize(("task", "shown"), [(TASK, False), (TASK + "-Play", True)])
-def test_the_camera_rays_are_drawn_in_play_only(task, shown):
+@pytest.mark.parametrize("task", [TASK, TASK + "-Play"])
+def test_the_camera_rays_are_off_unless_asked_for(task):
     from quadruped_go2_locomotion.vision_env_cfg import finalize_cfg
 
-    assert finalize_cfg(resolved(task=task)).scene.depth_camera.debug_vis is shown
+    assert finalize_cfg(resolved(task=task)).scene.depth_camera.debug_vis is False
+
+
+def test_the_camera_rays_can_still_be_switched_on_for_debugging():
+    from quadruped_go2_locomotion.vision_env_cfg import finalize_cfg
+
+    cfg = finalize_cfg(resolved("env.depth.show_rays=true", task=TASK + "-Play"))
+    assert cfg.scene.depth_camera.debug_vis is True
+
+
+def test_play_always_shows_the_camera_model_but_never_the_ray_dots():
+    """The ray dots cost about a quarter of the sim's speed with 50 robots; the model is how the mount is checked by eye."""
+    play = resolved(task=TASK + "-Play").depth
+    assert play.show_model is True
+    assert play.show_rays is False
+
+
+def test_training_draws_neither():
+    train = resolved().depth
+    assert (train.show_model, train.show_rays) == (False, False)

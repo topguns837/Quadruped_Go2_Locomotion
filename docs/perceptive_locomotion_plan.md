@@ -180,6 +180,21 @@ I inspected the `realsense_d435.usd` we have. It is a detailed mesh, but not usa
 
 ---
 
+### Watching the camera live
+`--camera_feed` (play and training) publishes one robot's depth, and RGB on the `rtx` backend, to a folder, and opens a window
+(`src/common/camera_viewer.py`, system Python and tkinter) with a dropdown listing every robot. Picking one in the dropdown switches
+the feed while the sim runs. Only the picked robot's image is written, so the cost does not grow with `--num_envs`.
+
+```bash
+# play: RGB needs the rtx backend (a Hydra override); on raycast the RGB panel says why it is empty
+isaaclab.sh -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Play --num_envs 4 \
+    --camera_feed --camera_env 0 env.depth.backend=rtx
+# a headless run (training, or a container without a display) publishes too; open the window where there is a display
+/usr/bin/python3 src/common/camera_viewer.py --camera_feed_dir /tmp/camera_feed
+```
+Flags: `--camera_feed`, `--camera_env N` (first robot shown), `--camera_feed_hz` (default 50 = every sim step, the most there is), `--camera_feed_dir`. MuJoCo sim2sim will
+write the same folder format when it gets depth (step 3), so the same window will show it.
+
 ## Part 3. Modelling the RealSense in Isaac
 
 | Real D435 property | How it is modelled |

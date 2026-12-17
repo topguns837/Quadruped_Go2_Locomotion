@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 import argparse
+import atexit
+import os
 import random
+import subprocess
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -107,3 +110,60 @@ def with_hydra_log_dir(hydra_args: list[str]) -> list[str]:
     if any(a.startswith("hydra.run.dir=") for a in hydra_args):
         return hydra_args
     return [*hydra_args, "hydra.run.dir=logs/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}"]
+
+
+# -- live camera window (src/common/camera_viewer.py) ----------------------------------------------------------------
+def add_camera_feed_args(parser: argparse.ArgumentParser):
+    """Add the flags that publish a robot's camera image to the live viewer window (play and training)."""
+    group = parser.add_argument_group("camera_feed", description="Live camera window (RGB + depth).")
+    group.add_argument(
+        "--camera_feed",
+        action="store_true",
+        default=False,
+        help="Publish the depth camera's image (and RGB on the rtx backend) and open the viewer window. Needs a "
+        "task with a depth camera. RGB also needs --depth_backend rtx.",
+    )
+    group.add_argument("--camera_env", type=int, default=0, help="Robot shown first; the window's dropdown changes it.")
+    group.add_argument("--camera_feed_hz",
+        type=float,
+        default=50.0,
+        help="Frames published per second of sim time. The sim steps at 50 Hz, so 50 is every step (the most there "
+        "is); lower it to cut the per-step copy to the CPU in a training run.",)
+    group.add_argument(
+        "--camera_feed_dir", type=str, default="/tmp/camera_feed", help="Folder the sim and the viewer share."
+    )
+
+
+def camera_viewer_command(directory: str) -> list[str]:
+    # The absolute system python: Isaac Sim's own Python has no tkinter (see manual_command_slider.py).
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_viewer.py")
+    return ["/usr/bin/python3", script, "--camera_feed_dir", directory]
+
+
+def camera_viewer_env(environ: dict) -> dict:
+    """The environment for the viewer: Isaac Sim's PYTHONPATH/LD_LIBRARY_PATH would break the system python."""
+    return {k: v for k, v in environ.items() if k not in ("PYTHONPATH", "LD_LIBRARY_PATH")}
+
+
+def launch_camera_viewer(directory: str):
+    """Start the viewer window; None (with the command to run by hand) when there is no display to open it on."""
+    command = camera_viewer_command(directory)
+    if not os.environ.get("DISPLAY"):
+        print(f"[INFO] camera feed: no DISPLAY here, so no window was opened. Frames are published to {directory}; "
+              f"on a machine with a display run: {' '.join(command)}")
+        return None
+    proc = subprocess.Popen(command, env=camera_viewer_env(dict(os.environ)))
+    atexit.register(proc.terminate)
+    print(f"[INFO] camera feed: viewer window opened, reading {directory}")
+    return proc
+
+
+def wrap_camera_feed(env, args: argparse.Namespace):
+    """Wrap ``env`` so it publishes its camera feed when --camera_feed is set; open the viewer window. No-op otherwise."""
+    if not args.camera_feed:
+        return env
+    from quadruped_go2_locomotion.camera_feed_wrapper import CameraFeedWrapper
+
+    env = CameraFeedWrapper(env, args.camera_feed_dir, hz=args.camera_feed_hz, initial_env=args.camera_env)
+    launch_camera_viewer(args.camera_feed_dir)
+    return env

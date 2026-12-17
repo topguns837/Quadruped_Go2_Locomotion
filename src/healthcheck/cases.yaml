@@ -386,17 +386,18 @@ cases:
   - id: perception-isaac
     group: env
     gpu: true
-    description: the depth task builds from env.depth, and the ray-cast camera measures the right wall and floor as the robot turns and pitches
-    cmd: "export RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 && {py} -m pytest src/env/tests/test_vision_env_isaac.py -q -p no:cacheprovider --tb=short && CAMERA_BACKEND=raycast {py} -m pytest src/env/tests/test_camera_isaac.py -q -p no:cacheprovider --tb=short"
+    description: the depth task builds from env.depth, and the ray-cast camera measures the right wall and floor as the robot turns and pitches, and the live camera feed publishes the selected robot's image
+    cmd: "export RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 && {py} -m pytest src/env/tests/test_vision_env_isaac.py -q -p no:cacheprovider --tb=short && CAMERA_BACKEND=raycast {py} -m pytest src/env/tests/test_camera_isaac.py -q -p no:cacheprovider --tb=short && CAMERA_BACKEND=raycast {py} -m pytest src/env/tests/test_camera_feed_isaac.py -q -p no:cacheprovider --tb=short"
     expect: {contains: [' passed'], not_contains: [' failed', ' error']}
     timeout: 900
 
   - id: perception-isaac-rtx
     group: env
     gpu: true
-    description: the same camera checks with the RTX backend, which also renders the robot and the D435 model
+    description: the same camera checks, and the live feed with RGB, on the RTX backend, which also renders the robot and the D435 model
     # Kit crashes while unloading the RTX plugins, after the tests: leave with pytest's own status
-    cmd: "RUN_ISAAC_TESTS=1 CAMERA_BACKEND=rtx PYTHONDONTWRITEBYTECODE=1 {py} -c \"import os, sys, pytest; rc = pytest.main(['src/env/tests/test_camera_isaac.py', '-q', '-p', 'no:cacheprovider', '--tb=short']); sys.stdout.flush(); os._exit(int(rc))\""
+    # one Kit app per process, so each test file runs in its own
+    cmd: "RUN_ISAAC_TESTS=1 CAMERA_BACKEND=rtx PYTHONDONTWRITEBYTECODE=1 {py} -c \"import os, sys, pytest; rc = pytest.main(['src/env/tests/test_camera_isaac.py', '-q', '-p', 'no:cacheprovider', '--tb=short']); sys.stdout.flush(); os._exit(int(rc))\" && RUN_ISAAC_TESTS=1 CAMERA_BACKEND=rtx PYTHONDONTWRITEBYTECODE=1 {py} -c \"import os, sys, pytest; rc = pytest.main(['src/env/tests/test_camera_feed_isaac.py', '-q', '-p', 'no:cacheprovider', '--tb=short']); sys.stdout.flush(); os._exit(int(rc))\""
     expect: {contains: [' passed'], not_contains: [' failed', ' error']}
     timeout: 900
 

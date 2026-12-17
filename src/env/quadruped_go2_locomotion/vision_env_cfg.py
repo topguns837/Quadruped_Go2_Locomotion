@@ -87,10 +87,12 @@ class NoiseCfg:
 class DepthCfg:
     sensor: str = "d435_front"
     backend: str = "raycast"
-    # Draw the D435 on the robot. Visual only; on in Play, off in training.
+    # Draw the D435 on the robot. Visual only; always on in Play, off in training.
     show_model: bool = False
-    # Draw where the camera's rays hit the ground (ray-cast backend). On in Play, off in training.
+    # Draw where the camera's rays hit the ground (ray-cast backend). Off everywhere: it costs ~25% of the sim speed. Debug only.
     show_rays: bool = False
+    # Also render colour (RTX backend only; the ray-cast backend cannot). For the live camera window. Off in training.
+    show_rgb: bool = False
     mount: MountCfg = MountCfg()
     intrinsics: IntrinsicsCfg = IntrinsicsCfg()
     image: ImageCfg = ImageCfg()
@@ -116,10 +118,11 @@ def build_camera_cfg(depth: DepthCfg) -> RayCasterCameraCfg | TiledCameraCfg:
             pattern_cfg=PinholeCameraPatternCfg.from_intrinsic_matrix(matrix, width=width, height=height),
         )
     if depth.backend == "rtx":
+        data_types = ["distance_to_image_plane"] + (["rgb"] if depth.show_rgb else [])
         return TiledCameraCfg(
             prim_path="{ENV_REGEX_NS}/Robot/base/depth_camera",
             offset=TiledCameraCfg.OffsetCfg(pos=pos, rot=rot, convention="world"),
-            data_types=["distance_to_image_plane"],
+            data_types=data_types,
             spawn=sim_utils.PinholeCameraCfg.from_intrinsic_matrix(
                 matrix, width=width, height=height, clipping_range=(_RENDER_NEAR, _RENDER_FAR)
             ),
@@ -161,4 +164,4 @@ class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionEnvCfg):
 
 @configclass
 class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
-    depth: DepthCfg = DepthCfg(show_model=True, show_rays=True)
+    depth: DepthCfg = DepthCfg(show_model=True, show_rays=False, show_rgb=True)

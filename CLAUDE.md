@@ -121,6 +121,10 @@ BATCH=2000 TARGET=18000 EXTRA="--headless --num_envs 2048" bash src/training/tra
 # older layouts load unchanged. A new observation term or function used in training must be added to its _TERMS table.
 ../IsaacLab/isaaclab.sh -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1
 
+# Watch the depth camera (and RGB with env.depth.backend=rtx) of any robot live, picked from a dropdown in the window.
+# Works in play and train.py; headless runs publish to --camera_feed_dir, open src/common/camera_viewer.py where there is a display
+../IsaacLab/isaaclab.sh -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Play --num_envs 4 --camera_feed env.depth.backend=rtx
+
 # Validate environment wiring (zero action)
 ../IsaacLab/isaaclab.sh -p src/env/tools/zero_agent.py --task=Quadruped-Locomotion-Go2
 

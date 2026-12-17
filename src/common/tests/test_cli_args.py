@@ -66,3 +66,42 @@ def test_hydra_run_dir_is_redirected_unless_given():
     assert out[0] == "env.a=1" and out[-1].startswith("hydra.run.dir=logs/hydra/")
     explicit = ["hydra.run.dir=/tmp/x", "env.a=1"]
     assert cli_args.with_hydra_log_dir(explicit) == explicit
+
+
+# -- the live camera window flags ------------------------------------------------------------------------------------
+def camera_parser():
+    parser = argparse.ArgumentParser()
+    cli_args.add_camera_feed_args(parser)
+    return parser
+
+
+def test_camera_feed_flags_default_to_off():
+    ns = camera_parser().parse_args([])
+    assert ns.camera_feed is False
+    assert (ns.camera_env, ns.camera_feed_hz) == (0, 50.0)  # the sim steps at 50 Hz: every step
+    assert ns.camera_feed_dir == "/tmp/camera_feed"
+
+
+def test_camera_feed_flags_parse():
+    ns = camera_parser().parse_args(
+        ["--camera_feed", "--camera_env", "3", "--camera_feed_hz", "5", "--camera_feed_dir", "/tmp/x"]
+    )
+    assert (ns.camera_feed, ns.camera_env, ns.camera_feed_hz, ns.camera_feed_dir) == (True, 3, 5.0, "/tmp/x")
+
+
+def test_viewer_command_runs_the_system_python_on_the_viewer_script():
+    cmd = cli_args.camera_viewer_command("/tmp/x")
+    assert cmd[0] == "/usr/bin/python3"
+    assert cmd[1].endswith(os.path.join("common", "camera_viewer.py"))
+    assert cmd[2:] == ["--camera_feed_dir", "/tmp/x"]
+
+
+def test_viewer_environment_drops_the_isaac_python_paths():
+    env = cli_args.camera_viewer_env({"PYTHONPATH": "a", "LD_LIBRARY_PATH": "b", "DISPLAY": ":1", "HOME": "/h"})
+    assert env == {"DISPLAY": ":1", "HOME": "/h"}
+
+
+def test_no_viewer_is_launched_without_a_display(monkeypatch, capsys):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    assert cli_args.launch_camera_viewer("/tmp/x") is None
+    assert "camera_viewer.py" in capsys.readouterr().out  # tells the user how to open it themselves

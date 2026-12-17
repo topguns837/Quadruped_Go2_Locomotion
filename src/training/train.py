@@ -39,12 +39,14 @@ parser.add_argument(
 )
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
+# append live camera window arguments
+cli_args.add_camera_feed_args(parser)
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 
-# always enable cameras to record video
-if args_cli.video:
+# always enable cameras to record video, or to show the camera feed
+if args_cli.video or args_cli.camera_feed:
     args_cli.enable_cameras = True
 
 # clear out sys.argv for Hydra
@@ -197,6 +199,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env = gym.wrappers.RecordVideo(env, **video_kwargs)
 
     start_time = time.time()
+
+    # publish the camera image for the live viewer window (--camera_feed)
+    env = cli_args.wrap_camera_feed(env, args_cli)
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
