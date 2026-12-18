@@ -79,7 +79,12 @@ def test_camera_feed_flags_default_to_off():
     ns = camera_parser().parse_args([])
     assert ns.camera_feed is False
     assert (ns.camera_env, ns.camera_feed_hz) == (0, 50.0)  # the sim steps at 50 Hz: every step
+    assert ns.camera_feed_raw is False  # the window shows what the sensor model gives, unless asked for the clean render
     assert ns.camera_feed_dir == "/tmp/camera_feed"
+
+
+def test_camera_feed_raw_flag_shows_the_clean_render():
+    assert camera_parser().parse_args(["--camera_feed", "--camera_feed_raw"]).camera_feed_raw is True
 
 
 def test_camera_feed_flags_parse():

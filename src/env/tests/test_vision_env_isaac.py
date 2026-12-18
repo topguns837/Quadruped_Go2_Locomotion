@@ -158,3 +158,13 @@ def test_play_always_shows_the_camera_model_but_never_the_ray_dots():
 def test_training_draws_neither():
     train = resolved().depth
     assert (train.show_model, train.show_rays) == (False, False)
+
+
+def test_training_adds_the_sensor_noise_and_play_does_not():
+    """Play and eval compare clean depth like for like; training must see what the real camera gives."""
+    assert resolved().depth.add_noise is True
+    assert resolved(task=TASK + "-Play").depth.add_noise is False
+
+
+def test_the_sensor_noise_can_be_switched_off_for_a_clean_ablation():
+    assert resolved("env.depth.add_noise=false").depth.add_noise is False

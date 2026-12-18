@@ -82,7 +82,7 @@ class TheBlock(_Base):
         self.assertEqual(ov["env.depth.sensor"], "d435_front")
         self.assertEqual(ov["env.depth.mount.x"], 0.29)
         self.assertEqual(ov["env.depth.mount.pitch_deg"], 23.0)
-        self.assertEqual(ov["env.depth.intrinsics.fx"], 446.8)
+        self.assertAlmostEqual(ov["env.depth.intrinsics.fx"], 240.121826, places=5)
         self.assertEqual(ov["env.depth.image.width"], 106)
         self.assertEqual(ov["env.depth.timing.latency_ms"], [40.0, 140.0])
 

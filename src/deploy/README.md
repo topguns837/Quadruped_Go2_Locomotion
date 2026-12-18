@@ -46,9 +46,10 @@ Dockerfile work) is done and committed. What's left, in rough priority order:
 
 ## Sim2real gaps specific to this repo (resolved)
 
-- **Depth camera observation**: NOT a real gap — `mdp.observations.depth_array` and the `depth_camera`
-  `TiledCameraCfg` in `env_cfg.py` are dead code (the camera cfg is wrapped in a
-  docstring, and `depth_array` is never referenced in `ObservationsCfg.PolicyCfg`). Ignore entirely.
+- **Depth camera observation**: NOT a real gap — the blind policies have no depth input. The `depth_camera`
+  `TiledCameraCfg` in `env_cfg.py` is dead code (wrapped in a docstring). The old `mdp.observations.depth_array`
+  was removed; the perception policy's depth input is `mdp.DepthImage` (`mdp/depth_sensor.py`), see the
+  perceptive-locomotion plan.
 - **`base_pos_z` (height) observation**: ~~real gap, currently unresolved, deliberately deferred~~ --
   **RESOLVED BY REMOVAL.** The plan here used to be reading it from `SportModeState`'s fused body-position
   estimate, falling back to forward kinematics, but `SportModeState`'s real-hardware availability *after*

@@ -169,9 +169,29 @@ class ColorizeTests(unittest.TestCase):
         self.assertGreater(int(out[0, 0].sum()), 0)
         self.assertGreater(int(out[0, 1].sum()), 0)
 
-    def test_near_is_warmer_than_far(self):
-        out = colorize([[0.3, 1.9]]).astype(int)
-        self.assertGreater(out[0, 0, 0] - out[0, 0, 2], out[0, 1, 0] - out[0, 1, 2])
+    def test_matches_realsense_viewer_jet_at_its_control_points(self):
+        """RealSense Viewer's Jet runs blue, cyan, yellow, red, dark red; the same colour must mean the same distance."""
+        near, far = 0.0, 4.0
+        pts = {0.0: (0, 0, 255), 1.0: (0, 255, 255), 2.0: (255, 255, 0), 3.0: (255, 0, 0), 4.0: (50, 0, 0)}
+        for z, rgb in pts.items():
+            # the exact end of the range is inside it; 0.0 is invalid, so nudge the near end
+            zz = max(z, 1e-4)
+            got = tuple(int(v) for v in colorize([[zz]], near, far)[0, 0])
+            for g, e in zip(got, rgb, strict=True):
+                self.assertLessEqual(abs(g - e), 1, f"z={z}: {got} vs {rgb}")
+
+    def test_midpoints_are_linear_between_control_points(self):
+        got = colorize([[0.5, 2.5]], 0.0, 4.0).astype(int)
+        for g, e in zip(got[0, 0], (0, 128, 255), strict=True):  # blue -> cyan
+            self.assertLessEqual(abs(int(g) - e), 1)
+        for g, e in zip(got[0, 1], (255, 128, 0), strict=True):  # yellow -> red
+            self.assertLessEqual(abs(int(g) - e), 1)
+
+    def test_range_is_fixed_not_per_frame(self):
+        """The same depth gets the same colour whatever else is in the frame (RealSense Viewer's fixed preset)."""
+        a = colorize([[1.0, 1.5]])[0, 0]
+        b = colorize([[1.0, 1.9]])[0, 0]
+        np.testing.assert_array_equal(a, b)
 
     def test_rejects_bad_range(self):
         with self.assertRaises(ValueError):

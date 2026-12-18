@@ -52,7 +52,7 @@ def env(feed_dir):
     cfg.depth.backend = BACKEND
     cfg.depth.show_rgb = BACKEND == "rtx"
     cfg.scene.num_envs = NUM_ENVS
-    e = CameraFeedWrapper(gym.make("Quadruped-Locomotion-Go2-Rough-Vision-Play", cfg=cfg), feed_dir, hz=0.0)
+    e = CameraFeedWrapper(gym.make("Quadruped-Locomotion-Go2-Rough-Vision-Play", cfg=cfg), feed_dir, hz=0.0, raw=True)
     e.reset()
     yield e
     e.close()
@@ -144,3 +144,24 @@ def test_a_blind_env_is_refused():
 
     with pytest.raises(ValueError, match="no depth camera"):
         camera_settings(SimpleNamespace(cfg=SimpleNamespace(), scene={}))
+
+
+def test_the_default_window_shows_the_sensor_model_not_the_clean_render(env, feed_dir):
+    """What you compare against the real RealSense Viewer: noisy, with holes, still inside the sensor's range."""
+    env.raw = False
+    try:
+        step(env)
+        frame = cf.read_frame(feed_dir)
+        shown = cf.frame_arrays(frame)[0]
+        live = camera_depth(env, 0)
+        d = env.unwrapped.cfg.depth
+        assert shown.shape == live.shape == (60, 106)
+        assert bool(((shown == 0) | ((shown >= d.range.near) & (shown <= d.range.far))).all())
+        both = (shown > 0) & np.isfinite(live)
+        assert both.mean() > 0.3
+        diff = np.abs(shown[both] - live[both])
+        assert diff.mean() > 1e-4  # it is noisy
+        assert diff.mean() < 0.1  # of the same scene
+        assert (shown == 0).sum() > ((~np.isfinite(live)) | (live < d.range.near) | (live > d.range.far)).sum()  # with holes
+    finally:
+        env.raw = True

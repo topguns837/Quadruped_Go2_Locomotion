@@ -75,6 +75,19 @@ class StatusTests(unittest.TestCase):
         self.assertIn("raycast", cv.rgb_placeholder(meta))
         self.assertIn("rtx", cv.rgb_placeholder(meta))
 
+    def test_a_replayed_real_clip_has_no_rgb_and_says_so_without_mentioning_flags(self):
+        text = cv.rgb_placeholder({"backend": "real"})
+        self.assertIn("replay", text.lower())
+        self.assertNotIn("show_rgb", text)
+        self.assertNotIn("rtx", text.lower())
+
+    def test_the_depth_colour_range_is_stated(self):
+        text = cv.depth_legend({"near": 0.28, "far": 2.0})
+        self.assertIn("0.28", text)
+        self.assertIn("2.0", text)
+        self.assertIn("black", text.lower())
+        self.assertEqual(cv.depth_legend(None), "")
+
     def test_rgb_placeholder_for_rtx_without_rgb_asks_for_flag(self):
         meta = {"num_envs": 4, "backend": "rtx", "has_rgb": False}
         self.assertIn("show_rgb", cv.rgb_placeholder(meta))

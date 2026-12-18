@@ -11,15 +11,16 @@ mount:
   pitch_deg: 23.0
   yaw_deg: 0.0
 
-# Pinhole model at the resolution it is stated for. Nominal (87 deg horizontal FOV, square pixels);
-# replace with the factory values from `rs-enumerate-devices -c`.
+# Pinhole model at the resolution it is stated for: the 480x270 @ 60 Hz depth mode of our D435F, as reported by
+# realsense-viewer for the recording of 2026-12-17 (camera_info; no distortion; 90.0 deg x 58.7 deg field of view).
+# Not the datasheet's nominal 87 deg lens, and not the 848x480 mode (that one only reaches 10 Hz on this USB 2.1 link).
 intrinsics:
-  width: 848
-  height: 480
-  fx: 446.8
-  fy: 446.8
-  cx: 424.0
-  cy: 240.0
+  width: 480
+  height: 270
+  fx: 240.121826
+  fy: 240.121826
+  cx: 242.701233
+  cy: 136.405594
 
 # The depth image the policy receives. Same aspect ratio as the intrinsics.
 image:
@@ -35,7 +36,38 @@ timing:
   fps: 60.0
   latency_ms: [40.0, 140.0]   # randomised per episode in training; not applied on the robot
 
-# Stereo depth error: sigma = disparity_px * z^2 / (fx * baseline_m), with fx at the intrinsics' resolution.
+# What the sensor does to the true depth (src/common/depth_math.py), in the order it is applied:
+#  - depth error sigma = disparity_px * z^2 / (fx * baseline_m), fx at the intrinsics' resolution; the error is blotchy, not
+#    grainy: neighbouring pixels err together over about noise_corr_px pixels at the POLICY image's size (0 = independent;
+#    a real image is blotchier along rows, 1.35, than down columns, 0.95: one number, the mean);
+#    disparity comes in steps of 1/subpixel_steps pixel (0 = off);
+#  - speckle: a pixel at z metres has no reading, on its own, with probability
+#    dropout_scale * dropout_1m * z^dropout_exp (a concrete floor loses under 1% of its pixels at 1 m and about 4% at 1.75 m,
+#    mostly single pixels). dropout_scale is 1 for the floor the numbers were fitted on; training draws one per env, per
+#    episode, from the dropout_scale [min, max] band, so the policy sees cleaner and dirtier floors than the one measured;
+#  - the left strip the right imager cannot see: columns left of fx_image * baseline_m / z + occlusion_margin_px have no
+#    reading (fx_image = fx scaled to the policy image; pixels at the policy image's size);
+#  - the shadow of a near surface: the far pixels just LEFT of its left edge, as many as the disparity jump
+#    fx_image * baseline_m * (1/z_near - 1/z_far) (at most shadow_max_width_px) have none: the right imager cannot see them;
+#  - large dead areas: in a recording of a concrete floor, a median 19% of the image is missing in a few large smooth-edged
+#    areas, mostly at the border (glare on the shiny floor, or something close to the lens). Not random dropout and not a
+#    function of distance. In training, a fraction dead_patch_prob of episodes have 1-3 of them covering dead_patch_coverage
+#    [min, max] of the image, each set kept for dead_patch_hold_s [min, max] seconds and then moved. The live window shows none.
+# baseline_m and subpixel_steps are measured; dropout_1m, dropout_exp, noise_corr_px and occlusion_margin_px were fitted
+# 2026-12-18 to a generic concrete floor (recording 20261217_143351, camera ~0.5 m up) with
+# src/deploy/tools/fit_depth_noise.py --floor, on the small holes only (the large dead areas are not in the dropout curve);
+# disparity_px is the datasheet-consistent 0.08 (recordings imply 0.05-0.13); dropout_scale and the dead_patch_* settings are
+# chosen; shadow_max_width_px is geometry (fx_image * baseline_m / near = 10 px at the policy image size).
 noise:
   disparity_px: 0.08
-  baseline_m: 0.05
+  baseline_m: 0.049968     # measured: Stereo_Baseline 49.967598 mm
+  subpixel_steps: 32
+  dropout_1m: 0.0073
+  dropout_exp: 3.17
+  dropout_scale: [0.5, 2.0]
+  noise_corr_px: 1.1
+  dead_patch_prob: 0.2
+  dead_patch_coverage: [0.05, 0.30]
+  dead_patch_hold_s: [0.5, 2.0]
+  occlusion_margin_px: 1.457
+  shadow_max_width_px: 12

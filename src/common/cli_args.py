@@ -130,6 +130,13 @@ def add_camera_feed_args(parser: argparse.ArgumentParser):
         help="Frames published per second of sim time. The sim steps at 50 Hz, so 50 is every step (the most there "
         "is); lower it to cut the per-step copy to the CPU in a training run.",)
     group.add_argument(
+        "--camera_feed_raw",
+        action="store_true",
+        default=False,
+        help="Show the clean render. By default the depth panel shows the image through the D435 sensor model (noise, "
+        "holes), so it can be compared with RealSense Viewer.",
+    )
+    group.add_argument(
         "--camera_feed_dir", type=str, default="/tmp/camera_feed", help="Folder the sim and the viewer share."
     )
 
@@ -164,6 +171,8 @@ def wrap_camera_feed(env, args: argparse.Namespace):
         return env
     from quadruped_go2_locomotion.camera_feed_wrapper import CameraFeedWrapper
 
-    env = CameraFeedWrapper(env, args.camera_feed_dir, hz=args.camera_feed_hz, initial_env=args.camera_env)
+    env = CameraFeedWrapper(
+        env, args.camera_feed_dir, hz=args.camera_feed_hz, initial_env=args.camera_env, raw=args.camera_feed_raw
+    )
     launch_camera_viewer(args.camera_feed_dir)
     return env

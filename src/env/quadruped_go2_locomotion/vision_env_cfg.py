@@ -81,6 +81,16 @@ class TimingCfg:
 class NoiseCfg:
     disparity_px: float = _DEFAULTS["noise"]["disparity_px"]
     baseline_m: float = _DEFAULTS["noise"]["baseline_m"]
+    subpixel_steps: int = _DEFAULTS["noise"]["subpixel_steps"]
+    dropout_1m: float = _DEFAULTS["noise"]["dropout_1m"]
+    dropout_exp: float = _DEFAULTS["noise"]["dropout_exp"]
+    dropout_scale: list[float] = list(_DEFAULTS["noise"]["dropout_scale"])
+    noise_corr_px: float = _DEFAULTS["noise"]["noise_corr_px"]
+    dead_patch_prob: float = _DEFAULTS["noise"]["dead_patch_prob"]
+    dead_patch_coverage: list[float] = list(_DEFAULTS["noise"]["dead_patch_coverage"])
+    dead_patch_hold_s: list[float] = list(_DEFAULTS["noise"]["dead_patch_hold_s"])
+    occlusion_margin_px: float = _DEFAULTS["noise"]["occlusion_margin_px"]
+    shadow_max_width_px: int = _DEFAULTS["noise"]["shadow_max_width_px"]
 
 
 @configclass
@@ -93,6 +103,8 @@ class DepthCfg:
     show_rays: bool = False
     # Also render colour (RTX backend only; the ray-cast backend cannot). For the live camera window. Off in training.
     show_rgb: bool = False
+    # Make the depth the policy sees look like a D435's (mdp/depth_sensor.py). On in training; Play and eval turn it off.
+    add_noise: bool = True
     mount: MountCfg = MountCfg()
     intrinsics: IntrinsicsCfg = IntrinsicsCfg()
     image: ImageCfg = ImageCfg()
@@ -164,4 +176,4 @@ class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionEnvCfg):
 
 @configclass
 class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
-    depth: DepthCfg = DepthCfg(show_model=True, show_rays=False, show_rgb=True)
+    depth: DepthCfg = DepthCfg(show_model=True, show_rays=False, show_rgb=True, add_noise=False)

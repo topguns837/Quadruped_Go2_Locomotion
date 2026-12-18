@@ -41,7 +41,8 @@ src/
     configs/safety_profiles.yaml   # session caution levels (--safety_profile <name>)
     wireless/ tools/ tests/
   healthcheck/              # repo health check: ./healthcheck.sh runs run.py in a throwaway *_testing container (profiles/, cases.yaml, coverage)
-  common/                   # shared by 2+ stages: cli_args.py live_dashboard.py manual_command_slider.py
+  common/                   # shared by 2+ stages: cli_args.py live_dashboard.py manual_command_slider.py; depth camera: sensors/d435_front.yaml
+                            #   (THE camera description), sensor_config.py, depth_math.py (+ _torch twin: D435 noise/speckle/dead areas/rate/latency), depth_fit.py, camera_feed.py + camera_viewer.py (live window)
 models/                     # curated, committed policies (SUMMARY.md each)
 logs/rsl_rl/<experiment>/   # training runs (gitignored); logs/hydra/ = Hydra per-launch dirs
 docs/                       # design notes; docs/archive/ = historical artifacts

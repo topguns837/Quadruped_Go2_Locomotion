@@ -26,7 +26,20 @@ _SCHEMA: dict[str, dict[str, str]] = {
     "image": {"width": "size", "height": "size"},
     "range": {"near": "positive", "far": "positive"},
     "timing": {"fps": "positive", "latency_ms": "interval"},
-    "noise": {"disparity_px": "number", "baseline_m": "positive"},
+    "noise": {
+        "disparity_px": "nonneg",
+        "baseline_m": "positive",
+        "subpixel_steps": "count",
+        "dropout_1m": "fraction",
+        "dropout_exp": "nonneg",
+        "dropout_scale": "interval",
+        "noise_corr_px": "nonneg",
+        "dead_patch_prob": "fraction",
+        "dead_patch_coverage": "unit_interval",
+        "dead_patch_hold_s": "interval",
+        "occlusion_margin_px": "nonneg",
+        "shadow_max_width_px": "count",
+    },
 }
 
 
@@ -92,10 +105,25 @@ def _value(path: str, key: str, kind: str, v: Any) -> Any:
         if not isinstance(v, int) or isinstance(v, bool) or v < 1:
             raise SensorError(f"{path}: {key} must be a positive integer (got {v!r})")
         return v
+    if kind == "count":
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise SensorError(f"{path}: {key} must be a whole number >= 0 (got {v!r})")
+        return v
+    if kind == "unit_interval":
+        if not (isinstance(v, list) and len(v) == 2 and all(map(_is_number, v)) and 0 <= v[0] <= v[1] <= 1):
+            raise SensorError(f"{path}: {key} must be [min, max] with 0 <= min <= max <= 1 (got {v!r})")
+        return [float(x) for x in v]
     if kind == "interval":
         if not (isinstance(v, list) and len(v) == 2 and all(map(_is_number, v)) and 0 <= v[0] <= v[1]):
             raise SensorError(f"{path}: {key} must be [min, max] with 0 <= min <= max (got {v!r})")
         return [float(x) for x in v]
-    if not _is_number(v) or (kind == "positive" and v <= 0):
-        raise SensorError(f"{path}: {key} must be a {'positive' if kind == 'positive' else 'finite'} number (got {v!r})")
+    bounds = {"positive": "a positive number", "nonneg": "a number >= 0", "fraction": "a number from 0 to 1"}
+    bad = (
+        not _is_number(v)
+        or (kind == "positive" and v <= 0)
+        or (kind == "nonneg" and v < 0)
+        or (kind == "fraction" and not 0 <= v <= 1)
+    )
+    if bad:
+        raise SensorError(f"{path}: {key} must be {bounds.get(kind, 'a finite number')} (got {v!r})")
     return float(v)

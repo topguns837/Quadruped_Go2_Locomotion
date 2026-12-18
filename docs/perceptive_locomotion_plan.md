@@ -1,7 +1,7 @@
 # Execution plan: depth-enabled locomotion alongside the blind policy
 
 ## Context
-What we are building: depth + GRU in front of the iter4 policy, flat to extreme rough terrain, no stairs. Parts 1-4 are the decisions
+What we are building: depth + GRU in front of the iter4 policy, flat to rough terrain with hills, slopes and 1-4 low steps (no long staircases). Parts 1-4 are the decisions
 and the order of work; Part 5 holds the design detail (rewards, network, tests). Your review asked for three things to be settled **before** any terrain or training work:
 1. how blind and depth locomotion are configured and managed side by side, through config files and CLI args;
 2. the correct camera transform, including what went wrong with positioning in October;
@@ -192,31 +192,191 @@ isaaclab.sh -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Pla
 # a headless run (training, or a container without a display) publishes too; open the window where there is a display
 /usr/bin/python3 src/common/camera_viewer.py --camera_feed_dir /tmp/camera_feed
 ```
-Flags: `--camera_feed`, `--camera_env N` (first robot shown), `--camera_feed_hz` (default 50 = every sim step, the most there is), `--camera_feed_dir`. MuJoCo sim2sim will
-write the same folder format when it gets depth (step 3), so the same window will show it.
+Flags: `--camera_feed`, `--camera_env N` (first robot shown), `--camera_feed_hz` (default 50 = every sim step, the most there is), `--camera_feed_dir`,
+`--camera_feed_raw`. MuJoCo sim2sim will write the same folder format when it gets depth (step 3b), so the same window will show it.
+
+The depth panel is drawn in RealSense Viewer's own **Jet** map (blue near, cyan, yellow, red, dark red far) over the fixed sensor range
+`near..far`, so the same colour means the same distance in both windows. By default the image shown has been through the D435 sensor
+model of Part 3 (noise, quantization, holes), so you can hold it next to RealSense Viewer; `--camera_feed_raw` shows the clean render
+instead. It is a separate noise sample from the policy's, and has no frame-rate or latency (not visible in a still view).
 
 ## Part 3. Modelling the RealSense in Isaac
 
+**Step 3a (Isaac) is built; 3b (MuJoCo depth) is a later step.** The depth the policy sees is the camera's clean render passed
+through one parametric sensor model, `src/common/depth_math.py` (numpy: fit tool, MuJoCo, robot) and its GPU twin
+`src/common/depth_math_torch.py` (training and the live window), with parameters in `src/common/sensors/d435_front.yaml`. The
+model is **fitted to a real recording** from this camera, not tuned to the datasheet.
+
+### What the real camera gave us (recording `20261217_140554.db3`, an indoor hall)
+| Measured | Value |
+|---|---|
+| Camera, firmware, link | D435F, firmware 5.17.0.10, USB 2.1 |
+| Mode | **480×270 at 59.5 Hz** (848×480 is only offered at 6-10 Hz on this link; 640×480 at 30 Hz) |
+| Intrinsics (factory) | fx = fy = 240.12, cx = 242.70, cy = 136.41, no distortion; **90.0° × 58.7°** field of view |
+| Baseline | 49.97 mm; depth unit 1 mm; laser 150 mW, emitter on |
+| **Sub-pixel step** | disparity is quantized to **1/32 pixel** (the lattice shows in 98% of far pixels) |
+| Holes | 16-35% of pixels invalid in the hall; mean run 5 pixels wide at 106×60 |
+
+The earlier 848×480, 87° values in this plan were nominal D435 numbers; the table is what this unit does.
+
+### The model, in order (on the clean `distance_to_image_plane` image; no reading is always `0.0`)
+| Step | What it does | Parameter (`noise:` in the sensor file) |
+|---|---|---|
+| 1. Range | Pixels outside `near..far` (0.28-2.0 m) have no reading | `range` |
+| 2. Depth noise | In disparity: `d = fx·B/z`, add Gaussian noise, quantize to 1/32 px, convert back. A constant disparity error gives `σ_z = s·z²/(fx·B)` and the stair-stepping of far depth. The noise is blotchy, not grainy: blurred over `noise_corr_px` pixels and rescaled so its spread is unchanged | `disparity_px`, `noise_corr_px`, `subpixel_steps`, `baseline_m` |
+| 3. Holes | The occlusion shadow of a near surface (far pixels just left of its left edge), the left strip the right imager cannot see, random **single-pixel** dropout that rises with distance, and in some episodes **large dead areas** (a few smooth-edged regions, mostly at the image border, kept for seconds then moved) | `shadow_max_width_px`, `occlusion_margin_px`, `dropout_1m`, `dropout_exp`, `dropout_scale`, `dead_patch_prob`, `dead_patch_coverage`, `dead_patch_hold_s` (Step 3a.2) |
+| 4. Range again | Noise can push a pixel just outside the range | |
+| 5. Rate and delay (`DepthStream`) | The sensor only captures every `1/fps` s and the frame reaches the policy 40-140 ms later (a per-env number of steps drawn at each reset). 60 Hz against a 50 Hz control loop is a new frame every step; a 25 Hz sensor repeats each frame twice | `timing.fps`, `timing.latency_ms` |
+
+- **Noise is at the sensor's resolution:** steps 2-3 use the sensor's own focal length (240 px), not the one scaled to 106×60.
+- **Training adds it, Play does not:** `env.depth.add_noise` is on in training and off in `_PLAY` (and eval, sim2sim), so play compares
+  clean depth like for like. On the robot only the range cut and resize run: the real sensor supplies the noise.
+- **Where it lives:** `mdp.DepthImage` (`mdp/depth_sensor.py`) reads `scene["depth_camera"]`, applies steps 1-5 and resets with the
+  episode. It is not wired into the policy's observations yet (step 8). The old `observations.depth_array` (wrong annotator) is gone.
+- **Still provisional:** `disparity_px` (0.08, datasheet-consistent; the recordings imply 0.05-0.13) until a held-still wall clip exists. The hole numbers were fitted in Step 3a.2; `subpixel_steps: 32` and the intrinsics are measured.
+
+### Fitting to your camera
+`src/deploy/tools/extract_realsense_bag.py` reads a RealSense Viewer recording (`.db3`, read-only) into depth frames and intrinsics;
+`src/deploy/tools/fit_depth_noise.py` fits the `noise:` block and prints the measured error against distance next to the model's.
+What each part of the fit needs:
+
+| To fit | Record |
+|---|---|
+| `disparity_px` (error vs distance) | The camera **held still** facing a flat wall, a few seconds each at about 0.5, 1, 1.5 and 2 m (`--static`) |
+| `dropout_*`, `noise_corr_px`, `occlusion_margin_px` | The floor as the robot will see it: camera at **about 0.46 m height, tilted 23° down**, 50+ frames; `fit_depth_noise.py --floor CLIP[:START:STOP]` |
+| `shadow_max_width_px` | Geometry (`fx·B/near`), checked on objects with clear edges (boxes, a chair) in front of a wall |
+
+On the hall clip the first fit gave a disparity error near 0.17 px, but the measured error at under 1.1 m is lower than the z² law
+predicts and above it at over 3.7 m, so a single `disparity_px` fits only roughly; static-wall clips decide it.
+
+### What the policy's image looks like
 | Real D435 property | How it is modelled |
 |---|---|
 | Depth is measured along the optical axis | `distance_to_image_plane`, never `distance_to_camera` |
 | Origin is the left imager | The mount pose *is* the depth frame; the housing is placed relative to it |
-| Lens (~87° × 58°) | Built from a 3×3 intrinsic matrix scaled to 106×60. Nominal first, then your camera's factory values from `rs-enumerate-devices -c` |
+| Lens (90° × 58.7°) | A 3×3 intrinsic matrix scaled to 106×60, from the factory values above |
 | Too close = no reading | Near limit applied in our depth code. The render near plane stays at 0.01 m: Isaac Lab warns that a larger one shifts the camera forward, and the stairs config used 0.28 |
-| Error grows with distance² | Stereo formula `σ = s·z² / (f·B)`, B = 50 mm: about 4 mm at 1 m and 14 mm at 2 m for an assumed s = 0.08 px |
-| Holes, edge dropouts | Random patches and dropout at depth jumps |
-| Frame rate and delay | Inside the depth term. Rendering runs at 50 Hz, so a sensor period of 1/30 s would really give 25 Hz |
+| Error grows with distance² | Step 2 |
+| Holes, edge dropouts | Step 3 |
+| Frame rate and delay | Step 5; rendering runs at 50 Hz, so a sensor period of 1/30 s would really give 25 Hz |
 
 - **Latency:** my earlier 30-60 ms was a guess. The parkour Go2 config trains with 80-142 ms and a 10 Hz refresh, so the default range
-  becomes 40-140 ms until you can measure it.
+  is 40-140 ms until you measure it.
 - **Two interchangeable backends:**
   - **`raycast` (training default):** Isaac Lab's `RayCasterCamera`. It casts rays at the terrain mesh, needs no renderer or
     `--enable_cameras`, and its docs describe it as faster. It sees only terrain, which is valid here because the arm and head are
     out of view.
   - **`rtx` (checks and play):** `TiledCamera`, which sees the robot too.
-  - Both must give the same image at the same pose. That is also the strongest test that the mount is right.
+  - Both must give the same image at the same pose, and both go through the same noise code. That is also the strongest test that the mount is right.
 - **Isaac's own stereo sensor** (`SingleViewDepthSensor`, in our 5.1 install) has baseline and noise settings but is a single-camera
-  class, so it is at most a reference for tuning our noise.
+  class (RTX only, hand-tuned), so it is at most a reference for tuning our noise.
+
+### Speed and GPU memory
+Measured with `src/env/tools/bench_depth.py` (headless, zero actions, 60 timed steps after 10 warm-up) on the RTX A4500 **while another
+job was using the same GPU** (about 7 GB and 40% busy), so read these as pessimistic and noisy, and use them for ratios, not absolutes.
+GPU memory is left out: it is the drop in free memory, which the other job's allocations corrupt (one row came out negative).
+
+| Backend | Envs | Camera only (ms/step) | + sensor noise term (ms/step) | Noise term alone (ms/step) |
+|---|---|---|---|---|
+| raycast | 256 | 79 | 94 | 4.2 |
+| raycast | 1024 | 139 | 233 | 15 |
+| raycast | 2048 | 288 | 415 | 30 |
+| rtx | 256 | 111 | 122 | 4.2 |
+| rtx | 1024, 2048 | out of memory / crashed with the other job resident | | |
+
+- The last column times just `apply_sensor_noise` (plus 0.4-0.9 ms for the frame-rate/latency stream) on the GPU in isolation; the
+  "+ noise term" column is the whole env step, so its difference includes the interference from the other job.
+- The noise term is about 5-10% of a step. It does its maths in float64 (to keep quantization steps identical to the numpy
+  reference), which an A4500 runs at a small fraction of float32 speed; float32 is the first thing to try if it matters.
+- `rtx` is the expensive backend (and the one that ran out of memory); training uses `raycast`.
+- Re-run on an idle GPU before quoting these.
+
+### Step 3a.1: realistic holes (2026-12-17, superseded by 3a.2)
+A first rework added a depth-dependent dropout curve, patch sizes `blob_*` and the left occlusion band, and then the occlusion shadow
+(`occlusion_shadow_mask`, which replaced `edge_dropout_rel`, and which stays). Its dropout curve and patches were **wrong**; see 3a.2.
+The left strip (`occlusion_margin_px` 1.457) and the shadow model are unchanged.
+
+### Step 3a.2: speckle and dead areas are different things (done 2026-12-18)
+**What was wrong.** The 3a.1 fit counted every missing floor pixel as random dropout. Looking at the recording
+(`session2`, a generic concrete floor, camera about 0.5 m up) at the sensor's own resolution, the missing pixels are two unrelated
+kinds, told apart by the size of the connected hole (at most 100 sensor pixels = speckle):
+
+| Distance | Small holes (speckle) | Large dead areas | What 3a.1 dropped |
+|---|---|---|---|
+| 0.57 m | 0.0% | 33% | 2% |
+| 0.69 m | 0.1% | 19% | 2% |
+| 0.85 m | 0.4% | 8% | 4% |
+| 1.08 m | 0.9% | 9% | 9% |
+| 1.37 m | 2.1% | 23% | 22% |
+| 1.74 m | 4.1% | 52% | 54% |
+
+So the model was dropping 10-30 times more random pixels than the sensor does and, with patch sizes of 64×16 px fitted to
+the dead areas, made them blocky. The live window then looked far holier than RealSense Viewer. The depth error was also too grainy:
+on the real floor it is 0.58 correlated 9 sensor pixels (2 policy pixels) apart along rows, 0.33 down columns.
+
+**Model now** (all in `depth_math.py` and its GPU twin, `depth_math_torch.py`):
+1. **Speckle:** `p(z) = dropout_scale · dropout_1m · z^dropout_exp`, one pixel at a time, redrawn every frame (`speckle_mask`).
+   The `blob_*` keys, `anisotropic_speckle_mask` and `distance_scaled_speckle_mask` are gone.
+2. **Blotchy depth error:** `smooth_noise` blurs the disparity noise with a Gaussian of `noise_corr_px` policy pixels and rescales it so
+   `disparity_px` is still the error per pixel; it is generated with padding, so the image edges are as noisy as the middle.
+3. **Dead areas:** `dead_patch_mask` / `dead_patch_masks` draw 1-3 irregular smooth-edged regions covering `dead_patch_coverage` of the
+   image, three in four centred near a border. `mdp.DepthImage` gives a fraction `dead_patch_prob` of episodes (0.2) a set, keeps it for
+   `dead_patch_hold_s` (0.5-2 s) and then moves it; a reset draws again. The live window shows none.
+
+**Fit** (`depth_fit.floor_hole_fit`, `fit_noise_correlation`; `fit_depth_noise.py --floor`): holes are labelled at the sensor's resolution;
+the speckle curve is fitted to the small ones only, the dead areas are reported, not fitted (`patch_coverage_median` 18%, 90th
+percentile 31%, in every frame of the clip). Fitted on 55 floor frames: `dropout_1m` 0.0073, `dropout_exp` 3.17 (from 0.95 m out),
+`noise_corr_px` 1.1, `occlusion_margin_px` 1.457. Tests include the one that would have caught the mistake: a synthetic floor with
+1-2% speckle and large dead areas must give back the speckle curve and report the areas separately.
+
+**Result** (Isaac `DepthImage` over a flat floor from the robot's camera, 300 frames, dead areas off, against the recording):
+
+| Distance | Small holes, real | Small holes, Isaac |
+|---|---|---|
+| 0.69 m | 0.09% | 0.2% |
+| 0.85 m | 0.42% | 0.4% |
+| 1.08 m | 0.88% | 0.9% |
+| 1.37 m | 2.10% | 2.1% |
+| 1.74 m | 4.12% | 4.8% |
+| single-pixel share of the holes | 82% | 90% |
+| depth-error correlation at 2 policy px | 0.58 along rows, 0.33 down columns | 0.43 |
+
+Every bin within 0.7 percentage points. Picture: [holes_real_vs_isaac.png](../logs/perception_check/holes_real_vs_isaac.png) (the real clip
+and the sim, both 106×60 in the same Jet colours over 0.28-2.0 m).
+
+**Comparing with RealSense Viewer.** The two windows cannot look alike: the Viewer shows 480×270 or 848×480 out to about 12 m (its colour
+scale is 0-4 m, autoscaled); the policy sees 106×60 cut at 2.0 m. `src/deploy/tools/replay_realsense_clip.py` plays a recording through the
+robot's own preprocessing (nearest-pixel resize, range cut) into a second camera window, so you compare the real stream and the sim
+stream as the network would see them; the window now states its colour range.
+
+**Not modelled / known limits.**
+- **The dead areas are not all "at the border".** By distance they are U-shaped (33% at 0.57 m, 8% at 1 m, 52% at 1.74 m): beyond
+  about 1.5 m on this floor the stereo match fails over large ragged areas, a far-range loss that depends on the floor's texture and
+  the light (the clean scene in the second RealSense Viewer screenshot reaches many metres). The disc-like patches above do not look
+  like it. A per-episode far limit with a ragged edge would be the next refinement.
+- The depth error is blotchier along rows (1.35 policy px) than down columns (0.95): one number is used (1.1).
+- Under 0.7 m the real floor loses far more than speckle; the large-patch layer covers some of it.
+- One concrete floor; `disparity_px` 0.08 until a held-still wall clip exists (this clip gives about 0.06).
+
+**Status 2026-12-18:** the user compared the live windows (replayed real clip against the sim) and judged the new feed "much better".
+Planned refinements, not started, in this order:
+1. *Far-range loss:* per episode, a ragged far limit (a distance per image column, wobbling around a random mean of 1.5-2.0 m) beyond which
+   pixels are dead, replacing part of the disc patches; fit its mean and wobble from the share of large dead areas by distance (above).
+2. *Row/column blur:* separate `noise_corr_px` for rows (1.35) and columns (0.95).
+3. *Refit on the clean scene:* a 10 s recording of the textured floor at the real mounting height (`extract_realsense_bag.py`, then
+   `fit_depth_noise.py --floor`), then re-check with `replay_realsense_clip.py`.
+The training terrain (Part 4a) follows this work.
+
+**Far clip (2026-12-18).** For a robot at up to 1 m/s the policy needs about 1-1.5 m of floor ahead of the feet (a gait cycle is 0.4 s, the
+camera adds 0.04-0.14 s). With the camera 0.46 m up, tilted 23° and 0.29 m ahead of the base, a far clip of 2.0 m is 2.3 m of floor ahead
+(2.3 s), the depth error is 2.7 cm and 7% of the pixels are speckle; at 3 m they are 6 cm and 24%, at 4 m 11 cm and 59%. A 12 cm step covers
+3.4 image rows at 2 m and 2.3 at 3 m; a 5 cm step is below the depth error from about 3 m. A longer clip would also show the real camera
+walls and objects the ray-cast sim never draws. **Keep `far: 2.0`;** if wanted, compare 1.5 / 2.0 / 3.0 m in the Step 9 ablation.
+
+### Step 3b (later): MuJoCo depth
+A MuJoCo camera at the mount pose with `mujoco.Renderer` depth (needs headless EGL in the sim2sim container), resized to 106×60 and fed
+through the same `depth_math` path, writing the live-feed folder format so the same window shows it. Isaac and MuJoCo must agree within
+1 cm away from edges. Not built; Isaac training does not wait for it.
 
 ---
 
@@ -228,8 +388,9 @@ Each step is test-first, runs in the testing container, and ends in local commit
 | **0. Clean base** (Plan 0) | Commit, integrate, test and push the pending work; create `perceptive_locomotion` | Health check green, `development` pushed, tree clean |
 | **1. Configuration** (Part 1) | Sensor file and loader, `perception:` block, CLI flags, `finalize_cfg`, `--profile` in play and sim2sim, manifest | Every existing profile resolves exactly as before (parity test); a CLI mount change reaches the sensor |
 | **2. Camera transform** (Part 2) | `camera_math.py`, mount in the base frame, new D435 model, live pose marker, calibration tool | Wall distance is correct; floor fit recovers the mount to ±5 mm / ±0.5°; model and sensor aligned; **all hold while the robot turns and pitches**. You check the view |
-| **3. RealSense model** (Part 3) | Both Isaac backends, MuJoCo depth, shared `depth_math.py`, `DepthImage` with fps, latency and noise | Both backends and MuJoCo agree within 1 cm away from edges; speed and VRAM table at 256-2048 envs |
-| **4. Terrain and rewards** | Scaled noise terrain, flat row 0, terrain-relative height and foot rewards, stumble penalty, terrain export to MuJoCo | Roughness rises per row; rewards unchanged on flat ground |
+| **3a. RealSense model, Isaac** (Part 3) | Both Isaac backends, shared `depth_math.py` + GPU twin, `DepthImage` with fps, latency and noise, fit to a recording, Jet live window | Noise matches the formula and the recording's character on both backends; speed and VRAM table at 256-2048 envs |
+| **3b. RealSense model, MuJoCo** (later) | MuJoCo depth through the same `depth_math` | Isaac and MuJoCo agree within 1 cm away from edges |
+| **4. Terrain and rewards** (Part 4a) | Height-field terrain types, 5 cm resolution, ground-relative rewards and slope posture, new curriculum, MuJoCo export | Each type's difficulty rises per row; rewards unchanged on flat ground; you review the pictures first |
 | **5. Warm start and evaluation** | `warm_start` key, `eval_terrain.py` | iter4's actions reproduced to 1e-6; **iter4 scored on the new terrain** as the baseline |
 | **6. Train A** (blind) | `rough_a.yaml` | Flat tracking within 5% of iter4, better on rough |
 | **7. Train B** (critic sees terrain) | Critic heightmap encoder, `rough_b_critic.yaml` | At least as good as A |
@@ -246,6 +407,143 @@ Each step is test-first, runs in the testing container, and ends in local commit
 
 **Training time:** A is about 10 h for 5000 iterations at iter5's measured ~7 s/iteration, plus ray-caster cost. I can't estimate C until
 step 3's speed table exists.
+
+## Part 4a. Training terrain (planned 2026-12-17)
+
+**Why.** Today half the tiles are flat and the rest have 2-6 cm bumps every 10 cm, which a blind policy walks over; difficulty is
+ignored and the height and foot rewards use world z. The depth policy needs ground where looking ahead helps: bigger highs and lows,
+hills, slopes up and down, and short runs of steps. This replaces the earlier "no stairs, equal coverage" terrain in Part 5 §4A.
+
+**Decisions (yours, 2026-12-17).** Steps are 3-12 cm high, 1-4 in a row; long staircases stay out of scope. On a slope the body follows
+the ground, with protection against slipping. Difficulty is a curriculum with a fixed share of flat ground.
+
+### The terrain
+A grid of 8 x 8 m tiles, 10 rows (difficulty) x 20 columns (type). All values are profile settings.
+
+| Type | Columns | Easiest to hardest | What depth adds |
+|---|---|---|---|
+| Flat | 3 (15%) | flat | Keeps flat walking intact |
+| Rough, two scales | 4 (20%) | fine bumps 2-6 cm on top of 0-16 cm highs and lows about 0.8 m apart | Where to place the feet |
+| Hills and valleys | 3 (15%) | smooth mounds and dips 5-40 cm, 1.5-3 m wide, local slope at most 0.30 | Slope coming up |
+| Smooth slopes | 2 (10%) | 0 to 0.30 (17°), one up, one down | When the slope starts and ends |
+| Rough slopes | 3 (15%) | 0 to 0.25 (14°) with 2-4 cm bumps, up and down | Both of the above |
+| Steps | 4 (20%) | 1-4 steps, 3-12 cm high, 25-45 cm deep; two columns up, two down | **The main one:** a blind robot only finds a step by hitting it |
+| Low blocks and kerbs | 1 (5%) | 3-12 cm: blocks 0.4-1.2 m wide (some with a second tier), kerbs 15-30 cm wide and 1.5-4 m long at any angle, and fields of 4-8 small posts of different heights; the mix grows with difficulty | Isolated obstacles, ridges to step over, where to put each foot |
+| **Gaps** (added 2026-12-18) | 2 (10%) | five kinds: trenches and pits (always), bridged trenches (from difficulty 0.25), double trenches 60-90 cm apart (0.4), moats with 3-5 stepping stones (0.5); 5 to 25 cm wide, depths from 10 cm to 30 cm, vertical walls, 40 cm of ground between gaps and from the pad and edge | A hole is only visible from the top edge of its far wall: a 10 cm gap is under one image row at 2 m, 2-3 rows at 1 m |
+
+- **Random layout:** step count, step depth and edge position vary per tile, so a blind policy cannot memorise them.
+- **Spawn and seams:** robots start on a 2 m pad at the tile centre (flat on slopes, steps and blocks). Every tile returns to z = 0 at its edge:
+  slopes and steps climb and come back down in square rings around the pad (a short ramp on a 48 cm stair would be a cliff), hills and rough ground fade out.
+- **Resolution:** 5 cm instead of 10 cm, so step edges of 4 cm and up stay vertical; at 10 cm, steps under 7.5 cm turn into ramps. That is about
+  10M triangles against about 6.6M today. Memory and start-up time are measured before committing.
+- **One format:** everything is a height field, so the same tiles can be exported to MuJoCo.
+
+### `terrain.yaml`: the one place that sets the terrain mix (added 2026-12-18)
+A file `src/env/quadruped_go2_locomotion/terrains/terrain.yaml` decides what a training run gets; a profile names which file to use
+(default this one), so recipes can keep their own copies. It holds:
+
+| Key | Meaning |
+|---|---|
+| `tile`: `size_m`, `resolution_m`, `rows`, `spawn_pad_m` | Tile size (8), cell size (0.05), difficulty rows (10) and the flat pad (2 m) |
+| `types.<name>.enabled` | `false` removes the type completely: it gets no columns and never appears |
+| `types.<name>.weight` | Share of the tiles. Weights of the enabled types are normalised to 100% and turned into whole columns by largest remainder, so `steps: 4, gaps: 1` is 80/20 whatever the sum |
+| `types.<name>.difficulty` | `[lo, hi]` slice of the 0-1 scale this type uses across the rows (a type can be capped at 0.5) |
+| `types.<name>.params` | The shape's limits: step height and count, gap width and depth, slope grade, block height, hill height, and so on (the numbers in the table above are the defaults) |
+| `curriculum`: `enabled`, `start_row`, `flat_share_floor` | Row robots start on and the least share of flat tiles kept whatever else is set |
+
+On load it checks that every name is known, that at least one type is enabled, that `flat_share_floor` is met, and it prints the resulting
+grid (columns per type) and the percentage of tiles, so a run's log states its terrain mix. The same file is written into the run's
+`params/` folder (next to `env.yaml`) so a checkpoint always knows the terrain it was trained on, and play and sim2sim read it back. Turning
+a type off and changing weights needs no code change; changing a shape's limits is a `params` edit. Built in milestone 2, together with the grid.
+
+#### What each type looks like
+Made by `src/env/tools/preview_terrain.py` (seed 0, host python, no Isaac). Per difficulty 0, 0.5 and 1: a lit 3D view (heights drawn 3 times taller), a top view (blue down, red up, dark navy = 8 cm or deeper, dashed square = the 2 m spawn pad) and a side view at true scale with a Go2 drawn beside it.
+
+![All types at difficulty 1](images/terrain/all_types.png)
+
+**Flat: the baseline.**
+
+![flat](images/terrain/flat.png)
+
+**Rough, two scales: slow highs and lows under fine bumps.**
+
+![rough_two_scale](images/terrain/rough_two_scale.png)
+
+**Hills and valleys: smooth mounds and dips, slope at most 0.30.**
+
+![hills_valleys](images/terrain/hills_valleys.png)
+
+**Smooth slope: a ring that climbs and returns, here up first.**
+
+![smooth_slope](images/terrain/smooth_slope.png)
+
+**Rough slope: the same with bumps, up to 0.25.**
+
+![rough_slope](images/terrain/rough_slope.png)
+
+**Steps: 1 to 4 risers of 3 to 12 cm, up and back down in rings.**
+
+![steps](images/terrain/steps.png)
+
+**Blocks and kerbs: blocks with tiers, kerbs and post fields.**
+
+![blocks_kerbs](images/terrain/blocks_kerbs.png)
+
+**Gaps: trenches, pits, bridged and double trenches, stone fields.**
+
+![gaps](images/terrain/gaps.png)
+
+**Density (2026-12-18).** Blocks and kerbs cover about 18% (difficulty 0) to 25% (difficulty 1) of the ground outside the pad, gaps about 2% to 11%
+(trenches are thin, so area undersells them; a tile at difficulty 1 holds about 25 gaps). Counts are in `height_fields.py` and move into `terrain.yaml` `params`.
+
+### Following the slope without slipping
+On an even slope the friction needed is the slope itself, whatever the posture; posture only changes how the load is shared (following the slope moves the
+centre of mass about 10 cm downhill at 17°). So: slope limit 0.30 (the lowest sliding friction in training is 0.40, a 33% margin; at 0.40 there would be none);
+a `slope_follow` setting from 0 (level) to 1 (parallel), default 1.0, with 0.7 as the fallback if the robot slips or tips; the foot-sliding penalty stays;
+evaluation reports slip distance by slope and friction; friction stays randomised, so slippery and steep occur together. Pitch and lean commands become
+relative to the ground; **on flat ground nothing changes**, and the robot needs no new input.
+
+### Rewards that work off flat ground
+Ground height comes from ray-casts in simulation. Rewards use it; the actor never sees it.
+
+| Term | Change |
+|---|---|
+| Base height | Measured from the mean ground height under the body |
+| `foot_lift`, `foot_swing_clearance` | Measured from the ground under each foot |
+| Pitch and lean tracking | Relative to a plane fitted to the ground under the robot, times `slope_follow` |
+| New: foot stumble | Penalises a foot hitting something sideways, such as a step face |
+| Gaps | Base height uses the median ground under the body and foot clearance the surrounding surface, so hovering over a hole earns nothing; a foot that drops in gets its own penalty |
+
+### Curriculum and commands
+- **New curriculum term.** The existing `terrain_levels_vel` compares distance from the start with the last command; commands change every 10 s, so a robot
+  that walks well but turns around would be sent to easier ground. Up a level: survived and covered at least 80% of the commanded distance. Down: fell, or
+  covered less than 50%. Standing episodes change nothing. Levels are logged per terrain type and saved with checkpoints as today.
+- **Commands on non-flat tiles.** The camera only looks forward, so backward and sideways walking is blind there: limit them to 0.3 m/s and scale pitch/lean
+  commands by 0.3. Flat tiles keep the full range.
+- **Lookahead.** The camera sees flat ground from about 0.36 m to 2 m ahead, under 2 s at 1 m/s. Rear feet reach a step after it has left the image,
+  which is why step 8's network needs memory (the GRU).
+
+### Files
+New `terrains/height_fields.py` (numpy shapes) and `terrains/terrain_cfg.py` (Isaac Lab config classes, the grid); new `mdp/terrain_relative.py`
+(ground height, plane fit, relative pitch/lean); `mdp/rewards.py`, `mdp/curriculums.py`, `mdp/commands.py` changed with off-by-default options;
+new `rough_env_cfg.py` and task `Quadruped-Locomotion-Go2-Rough` (+ `-Play`), blind, which `vision_env_cfg.py` inherits so blind and depth policies
+train on the same ground; new `src/env/tools/preview_terrain.py` (pictures of every type at easy, medium and hard, with the depth camera's view).
+**The existing `Quadruped-Locomotion-Go2` task and its profiles do not change.**
+
+### Order of work (tests first)
+1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**
+2. `terrain.yaml` and its loader (types on/off, weights, difficulty slices, limits), the grid, the Rough task, memory and speed measurement at 2048 robots.
+3. Ground-relative rewards and slope posture.
+4. Curriculum and command limits.
+5. MuJoCo export and `--terrain` in sim2sim.
+
+### Verification
+Shapes (host): heights, slopes and step counts match the settings, harder rows are harder, edges are at 0, pads are flat. Rewards (host): equal to
+today's values on flat ground, correct on a made-up slope and step. Curriculum (host): walks well and turns back moves up, falls moves down, standing stays.
+Isaac (throwaway container): right types in the grid, ray heights match the mesh, a step shows in the depth image at the right distance, nothing falls
+through. `profile-isaac-resolution` stays green. **Does it need depth?** Score iter4 per type and level: it should do well on easy rows and fail on hard
+steps; if it passes everything the terrain is too easy to teach depth. The final proof is step 9: the depth policy beats the blind one and gets worse
+when its depth image is blanked.
 
 ## What I need from you
 | When | What |
@@ -412,7 +710,7 @@ pinned height 0.337, raw joint_vel noise 1.5, kp40/kd0.8.
   - raise the `foot_swing_clearance`, `foot_sliding` and `foot_lift` weights (starting from iter5's −3.0 / −3.0 / 1.0, then tuned);
   - add a **foot-stumble** penalty: horizontal contact force greater than k× vertical, Isaac Lab's standard rough-terrain term.
   - All of these are profile weights.
-- **Terrain:** one generator (`terrain_type: generator`), stair-free. Isaac Lab needs two small custom classes for this:
+- **Terrain: superseded by Part 4a** (types, steps, slopes, curriculum, equal coverage replaced). The text below is the earlier stair-free design, kept for history. It used one generator (`terrain_type: generator`) and two small custom classes:
   - its random-rough terrain ignores difficulty, so we need a scaled version;
   - its generator's first row is not quite flat, so a subclass spaces the rows as `row / (num_rows - 1)`.
   - **Sub-terrains, equal proportions:**

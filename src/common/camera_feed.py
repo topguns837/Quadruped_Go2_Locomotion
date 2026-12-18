@@ -185,24 +185,42 @@ class FeedWriter:
         return True
 
 
-def colorize_depth(depth: Iterable[float], near: float, far: float) -> bytes:
-    """Depth values (metres, flat, row by row) -> RGB bytes, 3 per pixel: warm for near, cool for far, black for no reading.
+# RealSense Viewer's "Jet" colour map (librealsense src/proc/colorizer.cpp), as (r, g, b) control points spread evenly
+# over the range: near is blue, far is dark red. The same colour then means the same distance in both windows.
+_JET = ((0, 0, 255), (0, 255, 255), (255, 255, 0), (255, 0, 0), (50, 0, 0))
 
-    No reading means zero, negative, NaN, infinite, or outside ``[near, far]`` (the sensor's usable range).
+
+def _jet_table(size: int = 1024) -> tuple[bytes, ...]:
+    """The colour map sampled into ``size`` entries (3 bytes each); built once."""
+    last = len(_JET) - 1
+    table = []
+    for i in range(size):
+        x = i / (size - 1) * last
+        k = min(int(x), last - 1)
+        f = x - k
+        a, b = _JET[k], _JET[k + 1]
+        table.append(bytes(int(round(a[c] + (b[c] - a[c]) * f)) for c in range(3)))
+    return tuple(table)
+
+
+_JET_TABLE = _jet_table()
+
+
+def colorize_depth(depth: Iterable[float], near: float, far: float) -> bytes:
+    """Depth values (metres, flat, row by row) -> RGB bytes, 3 per pixel, in RealSense Viewer's Jet over ``[near, far]``.
+
+    The range is fixed (not rescaled per frame), so a colour is a distance. Black means no reading: zero, negative,
+    NaN, infinite, or outside ``[near, far]`` (the sensor's usable range).
     Plain Python on purpose (see the module docstring); 106x60 pixels take a few milliseconds.
     """
     if not far > near:
         raise ValueError(f"far ({far}) must be greater than near ({near})")
     span = far - near
+    top = len(_JET_TABLE) - 1
     out = bytearray()
     for d in depth:
         if not (math.isfinite(d) and d > 0 and near <= d <= far):
             out += b"\x00\x00\x00"
             continue
-        t = (d - near) / span
-        # red -> yellow -> green -> blue as t goes 0 -> 1; the floor of 40 keeps valid pixels off black
-        r = min(max(2.0 - 3.0 * t, 0.0), 1.0)
-        g = min(max(1.0 - abs(3.0 * t - 1.0), 0.0), 1.0)
-        b = min(max(3.0 * t - 1.0, 0.0), 1.0)
-        out += bytes((int(r * 215 + 40), int(g * 215 + 40), int(b * 215 + 40)))
+        out += _JET_TABLE[int((d - near) / span * top + 0.5)]
     return bytes(out)

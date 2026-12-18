@@ -80,7 +80,17 @@ def status_text(meta: dict | None, frame: dict | None, now: float, fps: float | 
     return text
 
 
+def depth_legend(meta: dict | None) -> str:
+    """What the depth colours mean: the range is fixed, so a colour is the same distance in every window (RealSense Viewer's
+    own scale is 0-4 m, autoscaled, so its colours are not comparable)."""
+    if meta is None:
+        return ""
+    return f"Jet colours, blue {meta['near']} m to dark red {meta['far']} m; black = no reading or out of that range"
+
+
 def rgb_placeholder(meta: dict | None) -> str:
+    if meta is not None and meta.get("backend") == "real":
+        return "No RGB in a replayed clip."
     if meta is not None and meta.get("backend") == "raycast":
         return "RGB unavailable: the raycast backend only sees terrain.\nUse --depth_backend rtx."
     return "RGB is off.\nSet env.depth.show_rgb=true (rtx backend)."
@@ -100,6 +110,8 @@ def run(directory: str) -> None:
     dropdown.pack(side="left", padx=6)
     status = tk.StringVar(value=status_text(None, None, time.time()))
     ttk.Label(top, textvariable=status).pack(side="left", padx=12)
+    legend = tk.StringVar()
+    ttk.Label(root, textvariable=legend, padding=(6, 0, 6, 4)).pack(anchor="w")
 
     panes = ttk.Frame(root, padding=6)
     panes.pack()
@@ -146,6 +158,7 @@ def run(directory: str) -> None:
             show("Depth", cf.colorize_depth(frame["depth"], meta["near"], meta["far"]), frame["shape"])
             show("RGB", frame["rgb"], frame["shape"], rgb_placeholder(meta))
         status.set(status_text(meta, frame, now, frame_rate(arrivals, now) if arrivals else None))
+        legend.set(depth_legend(meta))
         root.after(POLL_MS, tick)
 
     tick()

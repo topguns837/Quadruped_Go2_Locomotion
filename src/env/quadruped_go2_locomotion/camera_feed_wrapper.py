@@ -21,6 +21,9 @@ _COMMON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 import camera_feed  # noqa: E402
+import depth_math_torch  # noqa: E402
+
+from .mdp.depth_sensor import sensor_noise_kwargs  # noqa: E402
 
 
 def camera_settings(unwrapped) -> tuple[str, float, float]:
@@ -42,10 +45,19 @@ def _to_uint8_rgb(image) -> np.ndarray:
 
 
 class CameraFeedWrapper(gym.Wrapper):
-    """Writes the selected robot's camera image to ``directory`` every ``1/hz`` s of sim time (``hz=0``: every step)."""
+    """Writes the selected robot's camera image to ``directory`` every ``1/hz`` s of sim time (``hz=0``: every step).
 
-    def __init__(self, env, directory: str = camera_feed.DEFAULT_DIR, hz: float = 10.0, initial_env: int = 0):
+    The depth shown is the render through the D435 sensor model (depth noise, quantization, holes), the same code the
+    policy's ``mdp.DepthImage`` uses, so it can be compared with RealSense Viewer; ``raw=True`` shows the clean render. It
+    is a separate sample of the noise, not the very frame the policy got, and has no frame-rate/latency (those are not
+    visible in a still view). ``raw`` can be changed at any time.
+    """
+
+    def __init__(
+        self, env, directory: str = camera_feed.DEFAULT_DIR, hz: float = 10.0, initial_env: int = 0, raw: bool = False
+    ):
         super().__init__(env)
+        self.raw = raw
         backend, near, far = camera_settings(env.unwrapped)
         self.writer = camera_feed.FeedWriter(
             directory,
@@ -59,7 +71,12 @@ class CameraFeedWrapper(gym.Wrapper):
 
     def _fetch(self, index: int):
         output = self.env.unwrapped.scene["depth_camera"].data.output
-        depth = output["distance_to_image_plane"][index, ..., 0].detach().cpu().numpy()
+        image = output["distance_to_image_plane"][index, ..., 0]
+        if self.raw:
+            depth = image.detach().cpu().numpy()
+        else:
+            noisy = depth_math_torch.apply_sensor_noise(image, **sensor_noise_kwargs(self.env.unwrapped.cfg.depth))
+            depth = noisy.cpu().numpy()
         rgb = _to_uint8_rgb(output["rgb"][index]) if "rgb" in output else None
         return depth, rgb
 
