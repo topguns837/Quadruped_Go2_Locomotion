@@ -1,0 +1,77 @@
+# Terrain mix for training. Read by terrains/terrain_config.py; a copy of the resolved file is written into every run's params/ folder.
+#
+# tile.pad_m     side of the flat square in the middle of every tile where the robot spawns (1.0 to 3.5 m); features start at its edge
+# tile.rows      difficulty rows: row 0 is the easiest, the last the hardest (the curriculum moves robots between them)
+# tile.columns   terrain-type columns; each enabled type gets columns in proportion to its weight
+# types.<name>
+#   enabled      false removes the type completely (no columns, never appears)
+#   weight       share of the tiles; only ratios matter (15 and 20 are 15/35 of the tiles), turned into whole columns by largest remainder
+#   difficulty   [lo, hi] part of the 0-1 difficulty scale this type uses across the rows, e.g. [0, 0.5] caps it at half
+#   variants     optional: split the type's columns between named variants (extra shape arguments each), first variant gets the odd one
+#   params       limits of the shape; every key is an argument of the shape function in height_fields.py (values below are its defaults)
+tile:
+  size_m: 8.0
+  resolution_m: 0.05
+  rows: 10
+  columns: 20
+  pad_m: 1.2
+
+curriculum:
+  flat_share_floor: 0.15   # the load fails if flat tiles would be fewer than this share, whatever else is set
+
+types:
+  flat:
+    enabled: true
+    weight: 15
+    difficulty: [0.0, 1.0]
+
+  rough_two_scale:
+    enabled: true
+    weight: 15
+    difficulty: [0.0, 1.0]
+    params: {highs_m: 0.32, bumps_m: 0.2}
+
+  hills_valleys:
+    enabled: true
+    weight: 5
+    difficulty: [0.0, 1.0]
+    params: {height_m: 0.80, max_slope: 0.30, n_dunes: 28}
+
+  rough_hills_valleys:
+    enabled: true
+    weight: 5
+    difficulty: [0.0, 1.0]
+    params: {height_m: 0.80, max_slope: 0.30, bumps_m: 0.2, n_dunes: 28}
+
+  smooth_slope:
+    enabled: true
+    weight: 10
+    difficulty: [0.0, 1.0]
+    variants: {up: {direction: 1}, down: {direction: -1}}
+    params: {max_grade: 0.30}
+
+  rough_slope:
+    enabled: true
+    weight: 15
+    difficulty: [0.0, 1.0]
+    variants: {up: {direction: 1}, down: {direction: -1}}
+    params: {max_grade: 0.25, bumps_m: 0.2}
+
+  steps:
+    enabled: true
+    weight: 20
+    difficulty: [0.0, 1.0]
+    variants: {up: {direction: 1}, down: {direction: -1}}
+    params: {height_m: [0.03, 0.12], depth_m: [0.25, 0.45], count_max: 4}
+
+  blocks_kerbs:
+    enabled: true
+    weight: 5
+    difficulty: [0.0, 1.0]
+    params: {height_m: [0.03, 0.12], width_m: [0.4, 1.2]}
+
+  gaps:
+    enabled: true
+    weight: 10
+    difficulty: [0.0, 1.0]
+    params: {width_m: [0.05, 0.25], depth_m: [0.10, 0.30]}

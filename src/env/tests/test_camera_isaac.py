@@ -64,6 +64,7 @@ class FloorAndWallCfg(SubTerrainBaseCfg):
 
 def make_cfg():
     cfg = ve.QuadrupedLocomotionVisionEnvCfg_PLAY()
+    cfg.terrain_config = None  # this test builds its own floor and wall below
     cfg.depth.backend = BACKEND
     cfg.scene.num_envs = 1
     cfg.scene.terrain.terrain_generator = TerrainGeneratorCfg(
@@ -122,10 +123,25 @@ def centre(image):
 LEVEL = -MOUNT["pitch_deg"]
 
 
+def wall_depth_at_centre(yaw_deg):
+    """Analytic image-plane depth of the wall, averaged over the pixels ``centre`` reads (level optical axis).
+
+    The principal point is not the middle of those pixels (it is about 0.6 px to their right), so each pixel's ray is a
+    little off the optical axis, and on a wall seen at an angle that changes the z-depth by about 2 cm at 30 degrees.
+    The ray-cast backend honours the measured principal point; the RTX camera has it at the image centre (known
+    difference, 0.6 px), so its pixels are those of an ideal centred pinhole.
+    """
+    yaw = math.radians(yaw_deg)
+    fx = K[0, 0]
+    cx = K[0, 2] if BACKEND == "raycast" else 106 / 2
+    origin_x = camera_origin(yaw_deg, LEVEL)[0]
+    depths = [(WALL_X - origin_x) / (math.cos(yaw) + ((u + 0.5 - cx) / fx) * math.sin(yaw)) for u in (52, 53)]
+    return float(np.mean(depths))
+
+
 @pytest.mark.parametrize("yaw", [0.0, 20.0, -30.0])
 def test_distance_to_the_wall_as_the_robot_turns(env, yaw):
-    expected = (WALL_X - camera_origin(yaw, LEVEL)[0]) / math.cos(math.radians(yaw))
-    assert centre(depth_at(env, yaw, LEVEL)) == pytest.approx(expected, abs=0.02)
+    assert centre(depth_at(env, yaw, LEVEL)) == pytest.approx(wall_depth_at_centre(yaw), abs=0.02)
 
 
 @pytest.mark.parametrize("yaw", [180.0, 150.0])

@@ -1,0 +1,14 @@
+# One flat type only: for geometry tests (camera mount, floor fits) and for scoring a policy on plain ground with the same grid code.
+tile:
+  size_m: 8.0
+  resolution_m: 0.05
+  rows: 10
+  columns: 20
+
+curriculum:
+  flat_share_floor: 1.0
+
+types:
+  flat:
+    enabled: true
+    weight: 1

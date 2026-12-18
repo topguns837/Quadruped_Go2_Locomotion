@@ -26,8 +26,10 @@ src/
       robot_cfg.py          # Go2 + arm actuators (kp/kd), USD asset
       agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters
       mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ...
+      terrains/             # terrain.yaml (THE terrain mix: types on/off, weights, difficulty, limits), height_fields.py (shapes, numpy only),
+                            #   terrain_config.py (loader), terrain_cfg.py (Isaac Lab grid), flat.yaml; tasks ...-Go2-Rough[-Play] in rough_env_cfg.py
       resources/            # USD assets
-    tools/                  # list_envs.py zero_agent.py random_agent.py compose_go2_with_arm.py
+    tools/                  # list_envs.py zero_agent.py random_agent.py compose_go2_with_arm.py preview_terrain.py (pictures of every terrain type)
     tests/
   training/                 # HOW a policy is trained
     train.sh (THE entry point: reads profiles/<name>.yaml; top-level num_phases = number of entries under phases:)

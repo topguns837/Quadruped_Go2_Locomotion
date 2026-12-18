@@ -22,7 +22,7 @@ from isaaclab.sensors import RayCasterCameraCfg, TiledCameraCfg
 from isaaclab.sensors.ray_caster.patterns import PinholeCameraPatternCfg
 from isaaclab.utils import configclass
 
-from .env_cfg import QuadrupedLocomotionEnvCfg, QuadrupedLocomotionEnvCfg_PLAY
+from .rough_env_cfg import QuadrupedLocomotionRoughEnvCfg, QuadrupedLocomotionRoughEnvCfg_PLAY, finalize_terrain
 from .mdp.camera_math import mount_quat
 
 # sensor files and their loader are shared with sim2sim and deploy
@@ -160,20 +160,20 @@ def finalize_cfg(env_cfg):
 
 
 class VisionEnv(ManagerBasedRLEnv):
-    """``ManagerBasedRLEnv`` that builds its camera from the final (post-override) config.
+    """``ManagerBasedRLEnv`` that builds its camera and terrain from the final (post-override) config.
 
     Doing it here covers every way the task is created: train, play, the agents in tools/ and tests.
     """
 
     def __init__(self, cfg, render_mode: str | None = None, **kwargs):
-        super().__init__(finalize_cfg(cfg), render_mode=render_mode, **kwargs)
+        super().__init__(finalize_terrain(finalize_cfg(cfg)), render_mode=render_mode, **kwargs)
 
 
 @configclass
-class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionEnvCfg):
+class QuadrupedLocomotionVisionEnvCfg(QuadrupedLocomotionRoughEnvCfg):
     depth: DepthCfg = DepthCfg()
 
 
 @configclass
-class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
+class QuadrupedLocomotionVisionEnvCfg_PLAY(QuadrupedLocomotionRoughEnvCfg_PLAY):
     depth: DepthCfg = DepthCfg(show_model=True, show_rays=False, show_rgb=True, add_noise=False)

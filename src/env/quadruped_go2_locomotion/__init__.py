@@ -32,6 +32,18 @@ gym.register(
     },
 )
 
+# Blind locomotion on the terrain.yaml grid (docs/perceptive_locomotion_plan.md, Part 4a).
+for _suffix, _cfg in (("", "QuadrupedLocomotionRoughEnvCfg"), ("-Play", "QuadrupedLocomotionRoughEnvCfg_PLAY")):
+    gym.register(
+        id=f"Quadruped-Locomotion-Go2-Rough{_suffix}",
+        entry_point=f"{__name__}.rough_env_cfg:RoughEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": f"{__name__}.rough_env_cfg:{_cfg}",
+            "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerCfg",
+        },
+    )
+
 # Depth-enabled locomotion (docs/perceptive_locomotion_plan.md). The env class builds the camera from env.depth.
 for _suffix, _cfg in (("", "QuadrupedLocomotionVisionEnvCfg"), ("-Play", "QuadrupedLocomotionVisionEnvCfg_PLAY")):
     gym.register(

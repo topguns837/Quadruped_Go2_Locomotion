@@ -424,7 +424,8 @@ A grid of 8 x 8 m tiles, 10 rows (difficulty) x 20 columns (type). All values ar
 |---|---|---|---|
 | Flat | 3 (15%) | flat | Keeps flat walking intact |
 | Rough, two scales | 4 (20%) | fine bumps 2-6 cm on top of 0-16 cm highs and lows about 0.8 m apart | Where to place the feet |
-| Hills and valleys | 3 (15%) | smooth mounds and dips 5-40 cm, 1.5-3 m wide, local slope at most 0.30 | Slope coming up |
+| Hills and valleys, dunes (reworked 2026-12-18) | 1 (5%) | about 28 overlapping hills and valleys per tile (`n_dunes`) at the hardest row, five kinds (rounded, pointy, tapered with a steep side and a long tail, ridges, flat-topped), each at its own angle and steepness: a dune's width is set so its own steepest face is 45-100% of `max_slope`, so slope varies from gentle to the 0.30 limit; where dunes overlap steeper than that only the spot is shaved (`limit_local_slope`) | Slope that keeps changing, mixed crests, ground that rises and falls under the feet |
+| Rough hills and valleys (added 2026-12-18) | 1 (5%) | the same dunes with up to 20 cm of fine bumps on top (the slope limit is for the dunes, not the bumps) | Foot placement on ground whose slope changes |
 | Smooth slopes | 2 (10%) | 0 to 0.30 (17°), one up, one down | When the slope starts and ends |
 | Rough slopes | 3 (15%) | 0 to 0.25 (14°) with 2-4 cm bumps, up and down | Both of the above |
 | Steps | 4 (20%) | 1-4 steps, 3-12 cm high, 25-45 cm deep; two columns up, two down | **The main one:** a blind robot only finds a step by hitting it |
@@ -432,7 +433,7 @@ A grid of 8 x 8 m tiles, 10 rows (difficulty) x 20 columns (type). All values ar
 | **Gaps** (added 2026-12-18) | 2 (10%) | five kinds: trenches and pits (always), bridged trenches (from difficulty 0.25), double trenches 60-90 cm apart (0.4), moats with 3-5 stepping stones (0.5); 5 to 25 cm wide, depths from 10 cm to 30 cm, vertical walls, 40 cm of ground between gaps and from the pad and edge | A hole is only visible from the top edge of its far wall: a 10 cm gap is under one image row at 2 m, 2-3 rows at 1 m |
 
 - **Random layout:** step count, step depth and edge position vary per tile, so a blind policy cannot memorise them.
-- **Spawn and seams:** robots start on a 2 m pad at the tile centre (flat on slopes, steps and blocks). Every tile returns to z = 0 at its edge:
+- **Spawn and seams:** robots start on a flat pad at the tile centre (`tile.pad_m`, 1.2 m since 2026-12-18, was 2 m) (flat on slopes, steps and blocks). Every tile returns to z = 0 at its edge:
   slopes and steps climb and come back down in square rings around the pad (a short ramp on a 48 cm stair would be a cliff), hills and rough ground fade out.
 - **Resolution:** 5 cm instead of 10 cm, so step edges of 4 cm and up stay vertical; at 10 cm, steps under 7.5 cm turn into ramps. That is about
   10M triangles against about 6.6M today. Memory and start-up time are measured before committing.
@@ -444,7 +445,7 @@ A file `src/env/quadruped_go2_locomotion/terrains/terrain.yaml` decides what a t
 
 | Key | Meaning |
 |---|---|
-| `tile`: `size_m`, `resolution_m`, `rows`, `spawn_pad_m` | Tile size (8), cell size (0.05), difficulty rows (10) and the flat pad (2 m) |
+| `tile`: `size_m`, `resolution_m`, `rows`, `columns`, `pad_m` | Tile size (8), cell size (0.05), difficulty rows (10), columns (20) and the side of the flat spawn square (1.0 to 3.5 m; 1.2 in the shipped file, 2.0 if the key is left out) |
 | `types.<name>.enabled` | `false` removes the type completely: it gets no columns and never appears |
 | `types.<name>.weight` | Share of the tiles. Weights of the enabled types are normalised to 100% and turned into whole columns by largest remainder, so `steps: 4, gaps: 1` is 80/20 whatever the sum |
 | `types.<name>.difficulty` | `[lo, hi]` slice of the 0-1 scale this type uses across the rows (a type can be capped at 0.5) |
@@ -457,7 +458,7 @@ grid (columns per type) and the percentage of tiles, so a run's log states its t
 a type off and changing weights needs no code change; changing a shape's limits is a `params` edit. Built in milestone 2, together with the grid.
 
 #### What each type looks like
-Made by `src/env/tools/preview_terrain.py` (seed 0, host python, no Isaac). Per difficulty 0, 0.5 and 1: a lit 3D view (heights drawn 3 times taller), a top view (blue down, red up, dark navy = 8 cm or deeper, dashed square = the 2 m spawn pad) and a side view at true scale with a Go2 drawn beside it.
+Made by `src/env/tools/preview_terrain.py` (seed 0, host python, no Isaac). Per difficulty 0, 0.5 and 1: a lit 3D view (heights drawn 3 times taller), a top view (blue down, red up, dark navy = 8 cm or deeper, dashed square = the spawn pad, `tile.pad_m`) and a side view at true scale with a Go2 drawn beside it.
 
 ![All types at difficulty 1](images/terrain/all_types.png)
 
@@ -472,6 +473,10 @@ Made by `src/env/tools/preview_terrain.py` (seed 0, host python, no Isaac). Per 
 **Hills and valleys: smooth mounds and dips, slope at most 0.30.**
 
 ![hills_valleys](images/terrain/hills_valleys.png)
+
+**Rough hills and valleys: the same hills with fine bumps.**
+
+![rough_hills_valleys](images/terrain/rough_hills_valleys.png)
 
 **Smooth slope: a ring that climbs and returns, here up first.**
 
@@ -492,6 +497,13 @@ Made by `src/env/tools/preview_terrain.py` (seed 0, host python, no Isaac). Per 
 **Gaps: trenches, pits, bridged and double trenches, stone fields.**
 
 ![gaps](images/terrain/gaps.png)
+
+#### What the 106x60 depth feed makes of the terrain
+Ray-cast camera (geometry only, no noise), robot standing at the pad edge looking out over the hardest row, gray = white at 0.28 m to black at 2.0 m (the live window's left pane), Jet beside it:
+
+![depth feed of each terrain type](images/terrain/depth_view.png)
+
+Read from the pictures: fine roughness (4-20 cm bumps) and slope changes show clearly; steps show as bands; blocks and kerbs show as edges. The top 35-40% of the image is black, because the floor beyond 2 m is cut, so only the lower rows carry terrain. Gaps appear only as dark notches near the far end of the range, and a narrow trench is a row or two; this is the case where the feed is thin, and it is why gap widths start at 5 cm only on the easy rows. Without noise; the training view adds the D435 model on top.
 
 **Density (2026-12-18).** Blocks and kerbs cover about 18% (difficulty 0) to 25% (difficulty 1) of the ground outside the pad, gaps about 2% to 11%
 (trenches are thin, so area undersells them; a tile at difficulty 1 holds about 25 gaps). Counts are in `height_fields.py` and move into `terrain.yaml` `params`.
@@ -529,6 +541,20 @@ New `terrains/height_fields.py` (numpy shapes) and `terrains/terrain_cfg.py` (Is
 new `rough_env_cfg.py` and task `Quadruped-Locomotion-Go2-Rough` (+ `-Play`), blind, which `vision_env_cfg.py` inherits so blind and depth policies
 train on the same ground; new `src/env/tools/preview_terrain.py` (pictures of every type at easy, medium and hard, with the depth camera's view).
 **The existing `Quadruped-Locomotion-Go2` task and its profiles do not change.**
+
+### Status (2026-12-18)
+Built and tested: the shapes (`terrains/height_fields.py`, with every limit an argument), `terrains/terrain.yaml` + `terrain_config.py` (on/off, weights to columns, difficulty slices, limits, flat-share floor, summary and `dump`), the Isaac wrapper `terrain_cfg.py` (one `ColumnTerrainCfg` per type and variant, ordered 10 x 20 grid at 5 cm) and the blind tasks `Quadruped-Locomotion-Go2-Rough` / `-Rough-Play` (`rough_env_cfg.py`, terrain read when the env is built so a profile can set `env.terrain_config`; `null` keeps a caller's own terrain). `Quadruped-Locomotion-Go2-Rough-Vision` now inherits the Rough task, so blind and depth policies train on the same ground. `terrains/flat.yaml` is a flat-only grid for geometry checks. Robots start on any row and column for now (`terrain_levels` is off until the new curriculum).
+Measured with the default mix at 2048 robots (shared GPU): the grid takes 12 s to generate and holds 5.2 M vertices / 10.2 M triangles; the env builds in 51 s and uses about 4 GB more GPU memory than before it existed.
+Not built yet: ground-relative rewards and slope posture (3), the curriculum and command limits (4), MuJoCo export (5), and writing the resolved `terrain.yaml` into each run's `params/` (needs a `train.py` change).
+
+**Later the same day (hills, pad, image size).**
+- **`height_m` did nothing on the hills.** The slope limit (`max_slope` 0.30) silently scaled every hill back to the same 0.29 m peak to peak whatever `height_m` was. The hills are now dunes, so it takes effect: about 0.6 m peak to peak at 0.4, about 0.8 m at 0.8 with 28 dunes (8 seeds, 1.2 m pad). Above about 0.4 it adds little, because one 8 m tile holds about 0.65 m at slope 0.30; for taller or steeper ground raise `max_slope` (faces above about 0.35 slip at the lowest friction we train with, 0.40).
+- **Dunes (`hills_valleys`, `rough_hills_valleys`).** `n_dunes` (default 28, set in `terrain.yaml`) overlapping hills and valleys per tile, five kinds (rounded, pointy, tapered, ridge, flat-topped), each sized so its own steepest face is 45-100% of the limit: median slope about 0.1-0.14, steepest faces at 0.30. Overlaps are shaved locally (`limit_local_slope`), not by scaling the tile. The ground still has to return to 0 at the pad and the edge, so the dunes tend to ring the pad; the fade there is 1 m.
+- **Spawn pad.** `tile.pad_m` (1.2 m shipped, 2.0 if absent, 1.0 to 3.5 allowed) replaces the fixed 2 m square. Isaac Lab takes the spawn height from the highest point of the central 2 m, which would drop robots from above anything inside a smaller pad's surroundings, so `terrain_cfg.py` carries a copy of its wrapper that reads the pad.
+- **Depth image size in the literature.** Policies get a small image after downsampling: 48x64 (humanoid parkour on an H1 with a RealSense D435i, ViSiR-Parkour), 48x48 (SoloParkour), 64x36 cropped to 32x18 (TTT-Parkour on a G1). Ours is 106x60, so already larger. Most groups use RealSense D435-class stereo cameras (ANYmal uses four D435s or two LiDARs, and feeds an elevation map) and cope with the noise by training on noisy or privileged data and simulating the D435 noise; I found no explicit hole filling, and no one who fits the noise to a recording as we do. I could not confirm the camera model for the original Robot Parkour Learning and Extreme Parkour papers from search alone.
+- Tests: host 97 in `test_height_fields.py` and `test_terrain_config.py` (new: dunes, hill height, spawn pad), Isaac `test_terrain_isaac.py` 8 (new: features start inside the old 2 m square, spawn origins stay at z = 0).
+
+Camera finding while doing this: the ray-cast depth camera honours the measured principal point (cx 53.6 px at 106 wide) but the RTX camera has it at the image centre (53.0), a 0.6 px difference; `test_camera_isaac.py` now computes the expected wall depth per pixel for each backend. This was also the cause of the repeatable -30 degree wall-distance failure (the test assumed the principal ray, not the pixels it read).
 
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**

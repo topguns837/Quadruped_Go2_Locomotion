@@ -31,6 +31,9 @@ from isaaclab.managers import ObservationTermCfg  # noqa: E402
 
 import quadruped_go2_locomotion  # noqa: E402, F401
 from quadruped_go2_locomotion import vision_env_cfg as ve  # noqa: E402
+from quadruped_go2_locomotion.terrains import terrain_config as _tc  # noqa: E402
+
+FLAT_TERRAIN = _tc.DEFAULT_PATH.replace("terrain.yaml", "flat.yaml")
 from quadruped_go2_locomotion.mdp import DepthImage  # noqa: E402
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "common")))
@@ -42,6 +45,7 @@ NUM_ENVS = 4
 @pytest.fixture(scope="module")
 def env():
     cfg = ve.QuadrupedLocomotionVisionEnvCfg_PLAY()
+    cfg.terrain_config = FLAT_TERRAIN  # geometry checks need a plane
     cfg.depth.backend = BACKEND
     cfg.depth.show_rgb = False
     cfg.scene.num_envs = NUM_ENVS

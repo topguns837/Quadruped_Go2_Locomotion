@@ -53,7 +53,7 @@ cases:
   - {id: hygiene-extension-installed, group: hygiene,
      description: the task extension is importable and registers its four gym tasks (entrypoint installed src/env),
      cmd: "{py} -c \"import quadruped_go2_locomotion, gymnasium as g; ids = [k for k in g.registry if 'Quadruped-Locomotion-Go2' in k]; print('tasks', sorted(ids)); assert len(ids) >= 4\"",
-     expect: {contains: ["tasks \\['Quadruped-Locomotion-Go2', 'Quadruped-Locomotion-Go2-Play', 'Quadruped-Locomotion-Go2-Rough-Vision', 'Quadruped-Locomotion-Go2-Rough-Vision-Play'\\]"]}, timeout: 300}
+     expect: {contains: ["tasks \\['Quadruped-Locomotion-Go2', 'Quadruped-Locomotion-Go2-Play', 'Quadruped-Locomotion-Go2-Rough', 'Quadruped-Locomotion-Go2-Rough-Play', 'Quadruped-Locomotion-Go2-Rough-Vision', 'Quadruped-Locomotion-Go2-Rough-Vision-Play'\\]"]}, timeout: 300}
   - {id: hygiene-links, group: hygiene, description: relative links in READMEs/docs resolve,
      cmd: "{py} src/healthcheck/check_repo.py links", timeout: 120}
   - {id: hygiene-paths, group: hygiene, description: policy/scenario/script paths exist and stale names are gone,
@@ -389,6 +389,21 @@ cases:
     cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/common/tests/test_depth_math_torch.py -q -p no:cacheprovider --tb=short"
     expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
     timeout: 300
+
+  - id: terrain-shapes
+    group: env
+    description: the terrain height fields (steps, slopes, hills, blocks, gaps) keep their rules - flat spawn pad, zero edges, vertical risers, crossable gaps - and terrain.yaml loads, validates and turns weights into grid columns
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_height_fields.py src/env/tests/test_terrain_config.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 600
+
+  - id: terrain-isaac
+    group: env
+    gpu: true
+    description: Isaac Lab builds the terrain.yaml grid (one origin per tile on flat ground, the shapes in the meshes) and the blind Rough task resets and stands on it
+    cmd: "RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_terrain_isaac.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error']}
+    timeout: 900
 
   - id: perception-isaac
     group: env
