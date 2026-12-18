@@ -92,16 +92,83 @@ def test_each_column_is_its_own_terrain_type(generated):
             assert span > 0.05, (col, c.shape)
 
 
-def test_the_rough_task_builds_steps_and_resets_on_the_grid():
-    cfg = rc.QuadrupedLocomotionRoughEnvCfg_PLAY()
-    cfg.scene.num_envs = 8
-    env = gym.make(TASK + "-Play", cfg=cfg)
-    obs, _ = env.reset()
+@pytest.fixture(scope="module")
+def rough_env():
+    """One Rough env for every test that needs the simulator (a second env in the same process hangs Kit)."""
+    cfg = rc.QuadrupedLocomotionRoughEnvCfg()
+    cfg.scene.num_envs = 16
+    env = gym.make(TASK, cfg=cfg)
+    env.reset()
     u = env.unwrapped
     zero = torch.zeros(u.num_envs, u.action_manager.total_action_dim, device=u.device)
-    for _ in range(25):
-        obs, *_ = env.step(zero)
+    for _ in range(30):
+        env.step(zero)
+    yield env, zero
+    env.close()
+
+
+def test_the_rough_task_builds_steps_and_resets_on_the_grid(rough_env):
+    env, zero = rough_env
+    u = env.unwrapped
+    obs, *_ = env.step(zero)
     assert torch.isfinite(obs["policy"]).all()
     height = u.scene["robot"].data.root_pos_w[:, 2] - u.scene.env_origins[:, 2]
     assert bool((height > 0.2).all() and (height < 0.6).all())  # standing on its pad, not in the ground and not falling
-    env.close()
+
+
+def test_the_spawn_range_keeps_the_feet_on_the_pad():
+    cfg = rc.QuadrupedLocomotionRoughEnvCfg()
+    mix = tc.load(tc.DEFAULT_PATH)
+    pose = cfg.events.reset_base.params["pose_range"]
+    half = mix.pad_m / 2 - rc.SPAWN_MARGIN_M
+    assert pose["x"] == (-half, half) and pose["y"] == (-half, half)
+    assert half >= 0.0 and half + 0.35 <= mix.pad_m / 2 + 1e-9
+
+
+def test_the_height_map_matches_the_mesh_and_the_spawn_pads(rough_env):
+    from quadruped_go2_locomotion.mdp import terrain_reference as ref_mod
+    from quadruped_go2_locomotion.mdp import terrain_relative as tr
+
+    u = rough_env[0].unwrapped
+    ref = ref_mod.get(u)
+    origins = u.scene.terrain.terrain_origins  # (rows, cols, 3)
+    pts = origins[..., :2].reshape(1, -1, 2)
+    z = tr.lookup_height(ref.ground, ref.origin, ref_mod.RES, pts)[0]
+    # the tile's spawn point is on its pad: the table agrees with the generator's own origin height
+    assert torch.allclose(z, origins[..., 2].reshape(-1), atol=0.06)
+    # tile lookup agrees with the origins grid
+    r, c = ref.tile_index(origins[..., :2].reshape(-1, 2))
+    assert (r == torch.arange(ref.rows, device=r.device).repeat_interleave(ref.cols)).all()
+    assert (c == torch.arange(ref.cols, device=c.device).repeat(ref.rows)).all()
+    # gaps are filled in the surface, edges only exist on the edge types, the pad has none
+    assert ref.surface.min() >= ref.ground.min() and float(ref.ground.min()) < -0.05
+    assert bool(ref.edge.any())
+    assert not bool(tr.lookup_height(ref.edge.float(), ref.origin, ref_mod.RES, pts).any())
+    assert float(ref.ground.max()) < 1.5
+
+
+def test_ground_rewards_equal_the_flat_ones_on_flat_tiles_and_stay_silent_on_the_pad(rough_env):
+    from quadruped_go2_locomotion.mdp import rewards as rw
+    from quadruped_go2_locomotion.mdp import terrain_reference as ref_mod
+    from quadruped_go2_locomotion.mdp import terrain_rewards as tw
+
+    env, zero = rough_env
+    u = env.unwrapped
+    assert u.scene.sensors["contact_forces"].data.net_forces_w_history.shape[1] == rc.CONTACT_HISTORY
+    ref = ref_mod.get(u)
+    flat = ref.on_flat(u.scene["robot"].data.root_pos_w[:, :2])
+    params = u.reward_manager.get_term_cfg("height_penalty").params
+    old = rw.base_height_l1_pitch(u, **params)
+    new = tw.base_height_ground(u, **params)
+    assert torch.isfinite(new).all()
+    if flat.any():
+        assert torch.allclose(old[flat], new[flat], atol=2e-3)
+    for name in ("track_pitch_exp", "track_lean_exp", "foot_stumble", "foot_edge", "undesired_contacts"):
+        term = u.reward_manager.get_term_cfg(name)
+        assert torch.isfinite(term.func(u, **term.params)).all(), name
+    # robots standing on their pad: no stumble, no edge
+    assert float(u.reward_manager.get_term_cfg("foot_stumble").func(u, **u.reward_manager.get_term_cfg("foot_stumble").params).sum()) == 0.0
+    assert float(u.reward_manager.get_term_cfg("foot_edge").func(u, **u.reward_manager.get_term_cfg("foot_edge").params).sum()) == 0.0
+    # the full step has finite rewards
+    _, rew, *_ = env.step(zero)
+    assert torch.isfinite(rew).all()

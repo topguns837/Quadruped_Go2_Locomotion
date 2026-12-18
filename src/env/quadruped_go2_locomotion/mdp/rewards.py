@@ -253,6 +253,7 @@ def foot_lift_exp(
     contact_threshold: float = 0.5,
     command_name: str = "base_velocity",
     gate_on_velocity_command: bool = False,
+    ground_relative: bool = False,
 ) -> torch.Tensor:
     """Reward feet that are lifted to at least ``min_height`` when not in contact.
 
@@ -286,6 +287,7 @@ def foot_lift_exp(
             commanded (lin_x, lin_y or ang_z non-zero) and is exactly 0 otherwise, so a standing or pitch/lean-only
             command is never paid for foot lift. Off by default so profiles trained before the gate existed reproduce.
             Note ``min_height`` is compared with the foot sphere CENTRE (0.022 m on the ground), not the sole.
+        ground_relative: Measure the foot height above the highest ground within 7 cm (Rough task) instead of world z.
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -325,6 +327,10 @@ def foot_lift_exp(
     # --- foot heights in world frame ---
     # body_com_pose_w: (N, num_bodies, 7) → [:, :, 2] is z-height
     foot_heights_w = asset.data.body_com_pose_w[:, feet_list, 2]  # (N, n_feet)
+    if ground_relative:
+        from .terrain_rewards import foot_height_above_ground
+
+        foot_heights_w = foot_height_above_ground(env, asset, feet_list)
 
     # --- height-based reward ---
     # exponent clamped to <=0 (see gait_math.foot_lift_kernel): reward saturates at 1 at/above min_height instead of
@@ -363,6 +369,7 @@ def foot_swing_clearance(
     rest_height: float = 0.022,
     speed_scale: float = 0.1,
     foot_radius: float = 0.022,
+    ground_relative: bool = False,
 ) -> torch.Tensor:
     """Penalize feet that move fast while close to the ground (dragging), only while a velocity is commanded.
 
@@ -379,6 +386,7 @@ def foot_swing_clearance(
         rest_height: Centre height of a foot resting on the ground (the foot radius).
         speed_scale: Contact-point speed (m/s) at which ``tanh`` reaches 0.76.
         foot_radius: Foot collision-sphere radius, used to cancel the rolling term in the contact-point velocity.
+        ground_relative: Measure the foot height above the highest ground within 7 cm (Rough task) instead of world z.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     feet_list, _ = asset.find_bodies(feet_body_names)
@@ -390,6 +398,10 @@ def foot_swing_clearance(
     vy = foot_vel_w[..., 1] + foot_radius * foot_vel_w[..., 3]
     speed = torch.sqrt(vx**2 + vy**2)
     foot_z = asset.data.body_com_pose_w[:, feet_list, 2]
+    if ground_relative:
+        from .terrain_rewards import foot_height_above_ground
+
+        foot_z = foot_height_above_ground(env, asset, feet_list)
     penalty = gait_math.swing_clearance_penalty(foot_z, speed, target_height, rest_height, speed_scale)
     penalty = penalty * _velocity_commanded(env, command_name).float()
     diagnostics.log_step(env, "reward.foot_swing_clearance", penalty)

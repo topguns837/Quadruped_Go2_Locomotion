@@ -49,6 +49,16 @@ from .rewards import (
     joint_torques_l2_clamped,  # noqa: F401
 )
 
+# Ground-relative terms for the Rough task (see mdp/terrain_rewards.py)
+from .terrain_rewards import (  # noqa: F401
+    base_height_ground,
+    track_pitch_ground,
+    track_lean_ground,
+    lin_vel_z_ground,
+    foot_stumble,
+    foot_edge,
+)
+
 # Safety-net termination for non-finite (NaN/Inf) simulation state
 from .terminations import invalid_state  # noqa: F401
 

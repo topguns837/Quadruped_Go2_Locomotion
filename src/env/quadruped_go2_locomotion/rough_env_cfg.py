@@ -13,11 +13,62 @@ The flat task and its profiles are untouched.
 from __future__ import annotations
 
 from isaaclab.envs import ManagerBasedRLEnv
+from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
+
+from . import mdp
 
 from .env_cfg import QuadrupedLocomotionEnvCfg, QuadrupedLocomotionEnvCfg_PLAY
 from .terrains import terrain_cfg
 from .terrains import terrain_config as tc
+
+
+FEET = ["FL_foot", "FR_foot", "RL_foot", "RR_foot"]
+STUMBLE_WEIGHT = -3.0
+EDGE_WEIGHT = -2.0
+THIGH_CONTACT_WEIGHT = -3.0
+EDGE_MIN_LEVEL = 4
+CONTACT_HISTORY = 4
+"""Physics steps the foot contact sensor keeps: all four of a control step, so a one-step toe strike is seen."""
+
+
+def apply_ground_rewards(env_cfg):
+    """Switch the Rough task's reward terms to the ground-relative versions and add the stumble and edge terms.
+
+    Idempotent (it runs again after Hydra overrides): swapped terms keep whatever weight a profile gave them, and a new
+    term or the thigh weight is only set the first time.
+    """
+    r = env_cfg.rewards
+    r.height_penalty.func = mdp.base_height_ground
+    r.track_pitch_exp.func = mdp.track_pitch_ground
+    r.track_lean_exp.func = mdp.track_lean_ground
+    r.lin_vel_z_l2.func = mdp.lin_vel_z_ground
+    r.foot_lift.params["ground_relative"] = True
+    r.foot_swing_clearance.params["ground_relative"] = True
+    names = r.undesired_contacts.params["sensor_cfg"].body_names
+    if ".*thigh" not in names:
+        r.undesired_contacts.params["sensor_cfg"].body_names = [*names, ".*thigh"]
+        r.undesired_contacts.weight = THIGH_CONTACT_WEIGHT
+    if getattr(r, "foot_stumble", None) is None:
+        r.foot_stumble = RewTerm(
+            func=mdp.foot_stumble, weight=STUMBLE_WEIGHT,
+            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)},
+        )
+        r.foot_edge = RewTerm(
+            func=mdp.foot_edge, weight=EDGE_WEIGHT,
+            params={
+                "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET),
+                "asset_cfg": SceneEntityCfg("robot", body_names=FEET),
+                "min_level": EDGE_MIN_LEVEL,
+            },
+        )
+    env_cfg.scene.contact_forces.history_length = CONTACT_HISTORY
+    return env_cfg
+
+
+SPAWN_MARGIN_M = 0.35
+"""Distance (m) kept between the spawn range and the pad edge, so the feet never start inside a slope."""
 
 
 def finalize_terrain(env_cfg):
@@ -32,6 +83,10 @@ def finalize_terrain(env_cfg):
     env_cfg.scene.terrain.terrain_generator = terrain_cfg.make_generator_cfg(mix, seed=env_cfg.terrain_seed)
     env_cfg.scene.terrain.max_init_terrain_level = None
     env_cfg.curriculum.terrain_levels = None
+    # Robots start inside the flat pad with the footprint (about 0.35 m from the base centre) still on it
+    half = max(mix.pad_m / 2 - SPAWN_MARGIN_M, 0.0)
+    env_cfg.events.reset_base.params["pose_range"].update(x=(-half, half), y=(-half, half))
+    apply_ground_rewards(env_cfg)
     print("[INFO] " + tc.summary(mix).replace("\n", "\n[INFO] "))
     return env_cfg
 
