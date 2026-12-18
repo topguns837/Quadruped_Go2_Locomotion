@@ -24,6 +24,7 @@ from isaaclab.utils import configclass
 from isaaclab.envs.mdp.commands.velocity_command import UniformVelocityCommand
 from isaaclab.envs.mdp.commands.commands_cfg import UniformVelocityCommandCfg as _UVCCfg
 
+from . import terrain_curriculum_math as tcm
 from .height_command import pad_command, sample_target_height
 
 if TYPE_CHECKING:
@@ -84,6 +85,11 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         # --manual_commands mode to replace automatic resampling with an exact, user-typed command.
         # Off by default: training and the existing random-command play mode are unaffected.
         self.manual_override = False
+        # Terrain curriculum: distance commanded and distance covered along the command, summed over the episode
+        # (read by terrain_levels_progress when the episode ends, zeroed on reset)
+        self.progress_commanded = torch.zeros(self.num_envs, device=self.device)
+        self.progress_covered = torch.zeros(self.num_envs, device=self.device)
+        self._sampled_xy = torch.zeros(self.num_envs, 2, device=self.device)
         self.manual_command = torch.tensor(
             pad_command([0.0] * 5, self.cfg.nominal_height), device=self.device, dtype=torch.float32
         )
@@ -111,6 +117,7 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
                 if len(low_ids) > 0:
                     self.vel_command_b[low_ids, 0] = torch.empty(len(low_ids), device=self.device).uniform_(-band, band)
                     self.vel_command_b[low_ids, 1] = torch.empty(len(low_ids), device=self.device).uniform_(-band, band)
+        self._sampled_xy[env_ids] = self.vel_command_b[env_ids, :2]
         # Sample pitch target
         r = torch.empty(len(env_ids), device=self.device)
         if self.cfg.ranges.ang_pos_y is not None:
@@ -181,10 +188,35 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         self.vel_command_b[:, 3] = self.target_pitch
         self.vel_command_b[:, 4] = self.target_lean
         self.vel_command_b[:, 5] = self.target_height
+        if self.cfg.limit_off_flat:
+            self._limit_off_flat()
+
+    def _limit_off_flat(self):
+        """Cap backward/sideways speed and shrink pitch/lean on non-flat tiles; the sampled command is kept, so it returns on flat ones."""
+        from . import terrain_reference as tref
+
+        off_flat = ~tref.get(self._env).on_flat(self.robot.data.root_pos_w[:, :2])
+        raw = self.vel_command_b.clone()
+        raw[:, :2] = self._sampled_xy
+        self.vel_command_b[:] = tcm.limit_command(
+            raw, off_flat, self.cfg.off_flat_max_back, self.cfg.off_flat_max_side, self.cfg.off_flat_angle_scale
+        )
+
+    def reset(self, env_ids=None):
+        extras = super().reset(env_ids)
+        ids = slice(None) if env_ids is None else env_ids
+        self.progress_commanded[ids] = 0.0
+        self.progress_covered[ids] = 0.0
+        return extras
 
     def _update_metrics(self):
         """Extends the base tracking-error metrics with the raw commanded values themselves."""
         super()._update_metrics()
+        commanded, covered = tcm.progress_step(
+            self.vel_command_b[:, :2], self.robot.data.root_lin_vel_b[:, :2], self._env.step_dt
+        )
+        self.progress_commanded += commanded
+        self.progress_covered += covered
         max_command_time = self.cfg.resampling_time_range[1]
         max_command_step = max_command_time / self._env.step_dt
         self.metrics["cmd_lin_vel_x"] += self.vel_command_b[:, 0] / max_command_step
@@ -315,6 +347,13 @@ class UniformVelocityCommandCfgWithPitch(_UVCCfg):
     low_speed_max: float = 0.3
     """Half-width (m/s) of the low-speed band when rel_low_speed_envs > 0: lin_vel_x and lin_vel_y are each
     resampled ~ U(-low_speed_max, low_speed_max) for the selected envs."""
+
+    limit_off_flat: bool = False
+    """Rough task, training: on non-flat tiles cap backward and sideways speed (``off_flat_max_back``, ``off_flat_max_side``)
+    and scale pitch/lean by ``off_flat_angle_scale``. The sampled command is kept; manual commands are never limited."""
+    off_flat_max_back: float = 0.3
+    off_flat_max_side: float = 0.3
+    off_flat_angle_scale: float = 0.3
 
     nominal_height: float = 0.337
     """The default-stance base height (m). Used as the height command when `ranges.height` is None, as the initial

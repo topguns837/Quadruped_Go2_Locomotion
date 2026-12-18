@@ -17,6 +17,8 @@ tile:
   pad_m: 1.2
 
 curriculum:
+  enabled: true            # training moves robots between rows by how far they walk; play shows every row
+  start_row: 3             # robots start on rows 0..start_row
   flat_share_floor: 0.15   # the load fails if flat tiles would be fewer than this share, whatever else is set
 
 types:

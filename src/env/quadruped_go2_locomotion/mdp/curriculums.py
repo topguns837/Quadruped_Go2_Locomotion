@@ -24,6 +24,31 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 
+def terrain_levels_progress(env: ManagerBasedRLEnv, env_ids: Sequence[int], command_name: str = "base_velocity") -> dict:
+    """Move robots between terrain rows by how much of the commanded distance they covered (Rough task).
+
+    Up: survived and covered at least 80% of the commanded distance; down: fell or covered under 50%; unchanged: survived with
+    under 2 m commanded (see ``terrain_curriculum_math.level_move``). Returns the mean level overall and per terrain type.
+    """
+    from . import terrain_curriculum_math as tcm
+    from . import terrain_reference as tref
+
+    terrain: TerrainImporter = env.scene.terrain
+    command = env.command_manager.get_term(command_name)
+    survived = ~env.termination_manager.terminated[env_ids]
+    up, down = tcm.level_move(survived, command.progress_commanded[env_ids], command.progress_covered[env_ids])
+    terrain.update_env_origins(env_ids, up, down)
+    levels = terrain.terrain_levels.float()
+    shapes = tref.get(env).shapes
+    types = terrain.terrain_types
+    out = {"mean": levels.mean()}
+    for shape in dict.fromkeys(shapes):
+        mask = torch.tensor([shapes[int(c)] == shape for c in range(len(shapes))], device=levels.device)[types]
+        if mask.any():
+            out[shape] = levels[mask].mean()
+    return out
+
+
 def terrain_levels_vel(
     env: ManagerBasedRLEnv, env_ids: Sequence[int], asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:

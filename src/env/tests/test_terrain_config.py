@@ -178,6 +178,25 @@ class Validation(unittest.TestCase):
         cfg["curriculum"]["flat_share_floor"] = 0.1
         tc.load(cfg)
 
+    def test_level_curriculum_keys(self):
+        cfg = base(flat={"weight": 1})
+        mix = tc.load(cfg)
+        self.assertTrue(mix.level_curriculum)
+        self.assertEqual(mix.start_row, 3)
+        cfg["curriculum"].update(enabled=False, start_row=0)
+        mix = tc.load(cfg)
+        self.assertFalse(mix.level_curriculum)
+        self.assertEqual(mix.start_row, 0)
+        for bad in ({"start_row": 10}, {"start_row": -1}, {"start_row": 1.5}, {"start_row": True}, {"enabled": "yes"}):
+            cfg = base(flat={"weight": 1})
+            cfg["curriculum"].update(bad)
+            self.assert_rejected(cfg, "curriculum")
+
+    def test_the_shipped_file_enables_the_curriculum(self):
+        mix = tc.load(tc.DEFAULT_PATH)
+        self.assertTrue(mix.level_curriculum)
+        self.assertLess(mix.start_row, mix.rows)
+
     def test_variant_params_are_checked_too(self):
         self.assert_rejected(base(steps={"weight": 1, "variants": {"a": {"nope": 1}}}), "nope")
 

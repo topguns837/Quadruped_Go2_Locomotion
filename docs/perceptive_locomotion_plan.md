@@ -556,11 +556,18 @@ Not built yet: ground-relative rewards and slope posture (3), the curriculum and
 
 Camera finding while doing this: the ray-cast depth camera honours the measured principal point (cx 53.6 px at 106 wide) but the RTX camera has it at the image centre (53.0), a 0.6 px difference; `test_camera_isaac.py` now computes the expected wall depth per pixel for each backend. This was also the cause of the repeatable -30 degree wall-distance failure (the test assumed the principal ray, not the pixels it read).
 
+**Rewards and curriculum built (2026-12-18, Rough task only; the flat task is untouched).**
+- Ground tables: `mdp/terrain_reference.py` ray-casts the terrain mesh once on a 5 cm grid (ground, surface with gaps filled, 5 cm edge strips on steps, kerbs and gaps); `mdp/terrain_relative.py` has the maths (plane fit on a 0.6 x 0.4 m patch, ground pitch and roll, stumble rule, edge count).
+- Rewards (`mdp/terrain_rewards.py`, switched on by `apply_ground_rewards` in `rough_env_cfg.py`): height, pitch and lean follow the fitted plane and relax off flat tiles; vertical speed x0.5 off flat; foot lift and swing clearance measure above the highest ground within 7 cm; new `foot_stumble` (-3) and `foot_edge` (-2, from level 4); thigh contact (-3). The foot contact sensor keeps 4 physics steps. Weights are starting values for Step 6.
+- Spawn range is now `pad_m/2 - 0.35` (+-0.25 m at 1.2 m).
+- Curriculum: `terrain_levels_progress` (up at >=80% of the commanded distance covered along the command, down on a fall or <50%, unchanged when standing), robots start on rows 0..`start_row` (3); off-flat command limits (backward/sideways 0.3 m/s, pitch/lean x0.3) are built but OFF (`commands.limit_off_flat`), to be switched on later; `terrain.yaml` `curriculum:` has `enabled` and `start_row`; each run writes `params/terrain.yaml`.
+- Checked: host `test_terrain_relative.py` (16), `test_terrain_curriculum.py` (13), `test_terrain_config.py`; Isaac `test_terrain_isaac.py` 13, vision 18, `profile-isaac-resolution` 22; a 50-iteration, 512-robot smoke run with finite rewards and per-type levels logged. Not done: speed check at 2048 robots, and the logged `actual_height/pitch/lean` are still world-relative.
+
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**
 2. `terrain.yaml` and its loader (types on/off, weights, difficulty slices, limits), the grid, the Rough task, memory and speed measurement at 2048 robots.
-3. Ground-relative rewards and slope posture.
-4. Curriculum and command limits.
+3. Ground-relative rewards and slope posture (built 2026-12-18).
+4. Curriculum and command limits (built 2026-12-18).
 5. MuJoCo export and `--terrain` in sim2sim.
 
 ### Verification

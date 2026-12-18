@@ -251,6 +251,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
+    if getattr(env_cfg, "terrain_config", None):  # the terrain the run trained on (Rough tasks)
+        from quadruped_go2_locomotion.terrains import terrain_config as _tc
+
+        _tc.dump(_tc.load(env_cfg.terrain_config), os.path.join(log_dir, "params", "terrain.yaml"))
 
     # run training
     runner.learn(num_learning_iterations=agent_cfg.max_iterations, init_at_random_ep_len=True)

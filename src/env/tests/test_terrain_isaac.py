@@ -172,3 +172,37 @@ def test_ground_rewards_equal_the_flat_ones_on_flat_tiles_and_stay_silent_on_the
     # the full step has finite rewards
     _, rew, *_ = env.step(zero)
     assert torch.isfinite(rew).all()
+
+
+def test_levels_move_by_progress_and_survive_save_and_restore(rough_env):
+    from quadruped_go2_locomotion.mdp import curriculums
+
+    env, _ = rough_env
+    u = env.unwrapped
+    terrain = u.scene.terrain
+    cmd = u.command_manager.get_term("base_velocity")
+    assert int(terrain.terrain_levels.max()) <= tc.load(tc.DEFAULT_PATH).start_row
+    ids = torch.arange(u.num_envs, device=u.device)
+    before = terrain.terrain_levels.clone()
+    cmd.progress_commanded[:] = 10.0
+    cmd.progress_covered[:] = 9.5  # every robot walked its command: all move up
+    state = curriculums.terrain_levels_progress(u, ids)
+    assert "mean" in state and "flat" in state
+    assert bool((terrain.terrain_levels >= before).all()) and bool((terrain.terrain_levels > before).any())
+    saved = curriculums.get_curriculum_state(u)
+    cmd.progress_covered[:] = 0.0  # none walked: all move down
+    curriculums.terrain_levels_progress(u, ids)
+    assert bool((terrain.terrain_levels <= saved["terrain_levels"].to(u.device)).all())
+    curriculums.set_curriculum_state(u, saved)
+    assert torch.equal(terrain.terrain_levels, saved["terrain_levels"].to(u.device))
+
+
+def test_commands_are_not_limited_off_flat_by_default(rough_env):
+    env, zero = rough_env
+    u = env.unwrapped
+    cmd = u.command_manager.get_term("base_velocity")
+    assert not cmd.cfg.limit_off_flat
+    cmd._sampled_xy[:] = torch.tensor([-1.0, 0.9], device=u.device)
+    cmd.vel_command_b[:, :2] = cmd._sampled_xy
+    env.step(zero)
+    assert torch.allclose(cmd.command[:, :2], cmd._sampled_xy)  # the sampled command passes through untouched

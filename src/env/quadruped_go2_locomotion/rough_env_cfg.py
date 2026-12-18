@@ -13,6 +13,7 @@ The flat task and its profiles are untouched.
 from __future__ import annotations
 
 from isaaclab.envs import ManagerBasedRLEnv
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
@@ -74,15 +75,20 @@ SPAWN_MARGIN_M = 0.35
 def finalize_terrain(env_cfg):
     """Build the terrain grid from ``env_cfg.terrain_config``. Idempotent; returns ``env_cfg``.
 
-    Robots start on any row and column (the level curriculum for this task comes with its own term), and the flat task's
-    ``terrain_levels_vel`` term, which only knows the old grid, is removed.
+    With ``terrain_curriculum`` (training) robots start on rows 0..``start_row`` and ``terrain_levels_progress`` moves them;
+    otherwise they start on any row. The flat task's ``terrain_levels_vel`` term, which only knows the old grid, is replaced.
     """
     if env_cfg.terrain_config is None:  # the caller supplies its own terrain (tests building a wall, say)
         return env_cfg
     mix = tc.load(env_cfg.terrain_config)
     env_cfg.scene.terrain.terrain_generator = terrain_cfg.make_generator_cfg(mix, seed=env_cfg.terrain_seed)
-    env_cfg.scene.terrain.max_init_terrain_level = None
-    env_cfg.curriculum.terrain_levels = None
+    if env_cfg.terrain_curriculum and mix.level_curriculum:
+        env_cfg.scene.terrain.max_init_terrain_level = mix.start_row
+        env_cfg.curriculum.terrain_levels = CurrTerm(func=mdp.terrain_levels_progress)
+        # Off-flat command limits exist (commands.limit_off_flat) but are off for now: full command range on every tile
+    else:
+        env_cfg.scene.terrain.max_init_terrain_level = None
+        env_cfg.curriculum.terrain_levels = None
     # Robots start inside the flat pad with the footprint (about 0.35 m from the base centre) still on it
     half = max(mix.pad_m / 2 - SPAWN_MARGIN_M, 0.0)
     env_cfg.events.reset_base.params["pose_range"].update(x=(-half, half), y=(-half, half))
@@ -96,6 +102,8 @@ class QuadrupedLocomotionRoughEnvCfg(QuadrupedLocomotionEnvCfg):
     terrain_config: str | None = tc.DEFAULT_PATH
     """Terrain file (``terrains/terrain.yaml`` by default): which types, their shares, difficulty slices and limits.
     None leaves ``scene.terrain`` exactly as the caller set it."""
+    terrain_curriculum: bool = True
+    """Training: robots move between rows by progress and off-flat commands are limited (``terrain.yaml`` ``curriculum:``)."""
     terrain_seed: int | None = None
     """Seed of the terrain layout; None follows the global seed."""
 
@@ -107,6 +115,7 @@ class QuadrupedLocomotionRoughEnvCfg(QuadrupedLocomotionEnvCfg):
 @configclass
 class QuadrupedLocomotionRoughEnvCfg_PLAY(QuadrupedLocomotionEnvCfg_PLAY):
     terrain_config: str | None = tc.DEFAULT_PATH
+    terrain_curriculum: bool = False
     terrain_seed: int | None = None
 
     def __post_init__(self):

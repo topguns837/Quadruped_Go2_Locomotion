@@ -34,7 +34,7 @@ except ImportError:  # loaded by file path: host tests and tools, where the pack
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "terrain.yaml")
 _TOP = {"tile", "curriculum", "types"}
 _TILE = {"size_m", "resolution_m", "rows", "columns", "pad_m"}
-_CURRICULUM = {"flat_share_floor"}
+_CURRICULUM = {"flat_share_floor", "enabled", "start_row"}
 _TYPE = {"enabled", "weight", "difficulty", "params", "variants"}
 _FIXED_ARGS = {"difficulty", "size_m", "horizontal_scale", "rng", "pad_m"}  # pad_m is one number for the whole tile
 
@@ -62,6 +62,8 @@ class TerrainMix:
     raw: dict
     flat_share_floor: float = 0.0
     pad_m: float = hf.PAD_M
+    level_curriculum: bool = True
+    start_row: int = 3
 
 
 def _shape_args(shape: str) -> set:
@@ -154,7 +156,13 @@ def load(source) -> TerrainMix:
     floor = float(curriculum.get("flat_share_floor", 0.0))
     if flat_share + 1e-9 < floor:
         raise ValueError(f"terrain config: flat tiles are {flat_share:.0%} of the grid, below flat_share_floor {floor:.0%}")
-    return TerrainMix(size_m, resolution_m, rows, tuple(columns), raw, floor, float(pad_m))
+    enabled = curriculum.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("terrain config: curriculum.enabled must be true or false")
+    start_row = curriculum.get("start_row", 3)
+    if isinstance(start_row, bool) or not isinstance(start_row, int) or not 0 <= start_row < rows:
+        raise ValueError(f"terrain config: curriculum.start_row must be a whole number from 0 to {rows - 1}, got {start_row!r}")
+    return TerrainMix(size_m, resolution_m, rows, tuple(columns), raw, floor, float(pad_m), enabled, start_row)
 
 
 def make_tile(column: Column, level: float, size_m: float, resolution_m: float, rng, pad_m: float = hf.PAD_M) -> np.ndarray:
