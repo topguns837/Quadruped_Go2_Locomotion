@@ -42,6 +42,22 @@ class PpmTests(unittest.TestCase):
             cv.to_ppm(bytes(10), 2, 2)
 
 
+class LegendTests(unittest.TestCase):
+    META = {"near": 0.28, "far": 2.0}
+
+    def test_the_legend_explains_both_depth_views(self):
+        text = cv.depth_legend(self.META)
+        self.assertIn("Left", text)
+        self.assertIn("white", text)
+        self.assertIn("black", text)
+        self.assertIn("Jet", text)
+        self.assertIn("0.28", text)
+        self.assertIn("2.0", text)
+
+    def test_no_meta_no_legend(self):
+        self.assertEqual(cv.depth_legend(None), "")
+
+
 class LabelTests(unittest.TestCase):
     def test_env_labels(self):
         self.assertEqual(cv.env_labels(3), ["env 0", "env 1", "env 2"])
@@ -70,27 +86,12 @@ class StatusTests(unittest.TestCase):
         frame = {"env": 0, "step": 1, "written_at": 100.0}
         self.assertIn("stale", cv.status_text(meta, frame, now=110.0).lower())
 
-    def test_rgb_unavailable_is_explained(self):
-        meta = {"num_envs": 4, "backend": "raycast", "has_rgb": False}
-        self.assertIn("raycast", cv.rgb_placeholder(meta))
-        self.assertIn("rtx", cv.rgb_placeholder(meta))
-
-    def test_a_replayed_real_clip_has_no_rgb_and_says_so_without_mentioning_flags(self):
-        text = cv.rgb_placeholder({"backend": "real"})
-        self.assertIn("replay", text.lower())
-        self.assertNotIn("show_rgb", text)
-        self.assertNotIn("rtx", text.lower())
-
     def test_the_depth_colour_range_is_stated(self):
         text = cv.depth_legend({"near": 0.28, "far": 2.0})
         self.assertIn("0.28", text)
         self.assertIn("2.0", text)
         self.assertIn("black", text.lower())
         self.assertEqual(cv.depth_legend(None), "")
-
-    def test_rgb_placeholder_for_rtx_without_rgb_asks_for_flag(self):
-        meta = {"num_envs": 4, "backend": "rtx", "has_rgb": False}
-        self.assertIn("show_rgb", cv.rgb_placeholder(meta))
 
 
 class FrameRateTests(unittest.TestCase):

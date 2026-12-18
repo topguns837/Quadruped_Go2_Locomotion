@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Live camera window: RGB and depth of one robot, with a dropdown to pick which robot.
+"""Live camera window: the depth of one robot as a gray image (white near, black far) and in Jet colours, with a dropdown to pick the robot.
 
 Runs under the system Python (``/usr/bin/python3``), never ``isaaclab -p``: Isaac Sim's bundled Python has no tkinter.
 It needs only tkinter (the container's system Python has no numpy). It reads the folder the simulator writes (see src/common/camera_feed.py) and writes
@@ -81,19 +81,16 @@ def status_text(meta: dict | None, frame: dict | None, now: float, fps: float | 
 
 
 def depth_legend(meta: dict | None) -> str:
-    """What the depth colours mean: the range is fixed, so a colour is the same distance in every window (RealSense Viewer's
-    own scale is 0-4 m, autoscaled, so its colours are not comparable)."""
+    """What the two depth views mean: the range is fixed, so a shade or colour is the same distance in every window
+    (RealSense Viewer's own scale is 0-4 m, autoscaled, so its colours are not comparable)."""
     if meta is None:
         return ""
-    return f"Jet colours, blue {meta['near']} m to dark red {meta['far']} m; black = no reading or out of that range"
-
-
-def rgb_placeholder(meta: dict | None) -> str:
-    if meta is not None and meta.get("backend") == "real":
-        return "No RGB in a replayed clip."
-    if meta is not None and meta.get("backend") == "raycast":
-        return "RGB unavailable: the raycast backend only sees terrain.\nUse --depth_backend rtx."
-    return "RGB is off.\nSet env.depth.show_rgb=true (rtx backend)."
+    near, far = meta["near"], meta["far"]
+    return (
+        f"Left: what the network gets, white = {near} m to black = {far} m. "
+        f"Right: Jet colours, blue {near} m to dark red {far} m. "
+        "Black in either = no reading or out of that range"
+    )
 
 
 def run(directory: str) -> None:
@@ -116,7 +113,7 @@ def run(directory: str) -> None:
     panes = ttk.Frame(root, padding=6)
     panes.pack()
     views = {}
-    for column, name in enumerate(("RGB", "Depth")):
+    for column, name in enumerate(("Gray depth", "Depth")):
         ttk.Label(panes, text=name).grid(row=0, column=column)
         label = ttk.Label(panes, anchor="center", justify="center")
         label.grid(row=1, column=column, padx=4)
@@ -125,12 +122,8 @@ def run(directory: str) -> None:
     state = {"num_envs": 0, "chosen": None, "drawn": None}
     arrivals: list[float] = []
 
-    def show(name: str, image: bytes | None, shape: tuple[int, int], placeholder: str = "") -> None:
+    def show(name: str, image: bytes, shape: tuple[int, int]) -> None:
         label = views[name]
-        if image is None:
-            label.configure(image="", text=placeholder, width=40)
-            photos.pop(name, None)
-            return
         scale = max(1, TARGET_WIDTH_PX // shape[1])
         photos[name] = tk.PhotoImage(data=to_ppm(image, shape[1], shape[0], scale), format="PPM")
         label.configure(image=photos[name], text="", width=0)
@@ -156,7 +149,7 @@ def run(directory: str) -> None:
                 choice.set(f"env {frame['env']}")
                 state["chosen"] = frame["env"]
             show("Depth", cf.colorize_depth(frame["depth"], meta["near"], meta["far"]), frame["shape"])
-            show("RGB", frame["rgb"], frame["shape"], rgb_placeholder(meta))
+            show("Gray depth", cf.grayscale_depth(frame["depth"], meta["near"], meta["far"]), frame["shape"])
         status.set(status_text(meta, frame, now, frame_rate(arrivals, now) if arrivals else None))
         legend.set(depth_legend(meta))
         root.after(POLL_MS, tick)

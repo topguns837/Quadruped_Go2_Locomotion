@@ -153,6 +153,46 @@ def colorize(depth, near=0.28, far=2.0):
     return np.frombuffer(out, dtype=np.uint8).reshape(*d.shape, 3)
 
 
+def gray(depth, near=0.28, far=2.0):
+    d = np.asarray(depth, dtype=np.float32)
+    out = cf.grayscale_depth(d.ravel().tolist(), near, far)
+    return np.frombuffer(out, dtype=np.uint8).reshape(*d.shape, 3)
+
+
+class GrayscaleTests(unittest.TestCase):
+    def test_size_and_type(self):
+        out = cf.grayscale_depth([1.0] * 60, 0.28, 2.0)
+        self.assertIsInstance(out, bytes)
+        self.assertEqual(len(out), 180)
+
+    def test_near_is_white_far_is_black_in_between_is_gray(self):
+        out = gray([[0.28, 1.14, 2.0]])
+        self.assertEqual(tuple(out[0, 0]), (255, 255, 255))
+        self.assertEqual(tuple(out[0, 2]), (0, 0, 0))
+        self.assertTrue(120 <= int(out[0, 1, 0]) <= 135)
+
+    def test_the_three_channels_are_equal(self):
+        out = gray([[0.5, 0.9, 1.7]])
+        np.testing.assert_array_equal(out[..., 0], out[..., 1])
+        np.testing.assert_array_equal(out[..., 0], out[..., 2])
+
+    def test_closer_is_brighter(self):
+        out = gray([[0.3, 0.6, 1.0, 1.5, 1.95]])[0, :, 0].astype(int)
+        self.assertTrue(all(a > b for a, b in zip(out, out[1:])))
+
+    def test_invalid_is_black(self):
+        d = [[0.0, float("nan"), float("inf"), -1.0, 0.1, 5.0]]
+        np.testing.assert_array_equal(gray(d), np.zeros((1, 6, 3), dtype=np.uint8))
+
+    def test_a_step_of_a_few_centimetres_changes_the_gray_level(self):
+        a, b = gray([[1.00, 1.05]])[0, :, 0].astype(int)
+        self.assertGreaterEqual(a - b, 5)
+
+    def test_rejects_an_empty_range(self):
+        with self.assertRaises(ValueError):
+            cf.grayscale_depth([1.0], 2.0, 2.0)
+
+
 class ColorizeTests(unittest.TestCase):
     def test_shape_and_size(self):
         out = cf.colorize_depth([1.0] * 60, 0.28, 2.0)

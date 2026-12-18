@@ -224,3 +224,23 @@ def colorize_depth(depth: Iterable[float], near: float, far: float) -> bytes:
             continue
         out += _JET_TABLE[int((d - near) / span * top + 0.5)]
     return bytes(out)
+
+
+def grayscale_depth(depth: Iterable[float], near: float, far: float) -> bytes:
+    """Depth values (metres, flat, row by row) -> RGB bytes of a gray ramp: ``near`` is white, ``far`` is black.
+
+    The same fixed range and the same rule as :func:`colorize_depth` (black = no reading: zero, negative, NaN, infinite or
+    outside ``[near, far]``), so a missing reading and the far limit look alike; use the Jet view to tell them apart.
+    This is the plainest view of what the network is given: one number per pixel, nothing added.
+    """
+    if not far > near:
+        raise ValueError(f"far ({far}) must be greater than near ({near})")
+    span = far - near
+    out = bytearray()
+    for d in depth:
+        if not (math.isfinite(d) and d > 0 and near <= d <= far):
+            out += b"\x00\x00\x00"
+            continue
+        level = int((far - d) / span * 255 + 0.5)
+        out += bytes((level, level, level))
+    return bytes(out)
