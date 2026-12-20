@@ -182,7 +182,7 @@ BATCH=2000 TARGET=18000 EXTRA="--headless --num_envs 2048" bash src/training/tra
   `wpa_passphrase=` are refused even if force-added). `models/*/params/` dumps, `logs/` and the fetched MuJoCo
   model are never touched. Don't bypass with `--no-verify`.
 - Import order: future -> standard-library -> third-party -> omniverse-extensions -> isaaclab -> isaaclab-contrib -> isaaclab-rl -> isaaclab-tasks -> first-party -> local-folder
-- Google-style docstrings
+- Doxygen-style docstrings (`@brief` / `@param` / `@return` / `@throws` / `@note`); text starts on the line after the opening quotes. API reference: `bash docs/build_docs.sh`
 - New Python files carry the BSD-3-Clause Isaac Lab license header (copy it from any `src/` file; not enforced by a hook)
 
 ## Working with Rewards
