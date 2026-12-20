@@ -260,8 +260,16 @@ def _read_record(stream) -> dict:
 
 
 def _command_width(policy: Group, ranges: dict) -> int:
-    """How many command values the policy reads: its recorded ``command_dim``, or for runs from before that setting
-    existed, whether a height command was configured."""
+    """
+    @brief How many command values the policy reads.
+
+    @details Its recorded ``command_dim``, or for runs from before that setting existed, whether a height command was
+    configured.
+
+    @param policy The saved policy observation group.
+    @param ranges The recorded base_velocity command ranges.
+    @return The command width, 5 or 6.
+    """
     term = policy.term("velocity_commands")
     if term is not None and "command_dim" in term.params:
         return int(term.params["command_dim"])

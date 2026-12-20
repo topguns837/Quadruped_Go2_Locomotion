@@ -396,21 +396,25 @@ def foot_swing_clearance(
     speed_scale: float = 0.1,
     foot_radius: float = 0.022,
 ) -> torch.Tensor:
-    """Penalize feet that move fast while close to the ground (dragging), only while a velocity is commanded.
+    """
+    @brief Penalize feet that move fast while close to the ground (dragging), only while a velocity is commanded.
 
-    Value in [0, 1] (a penalty: use a negative weight): the mean over feet of ``shortfall * tanh(speed / speed_scale)``,
+    @details Value in [0, 1] (a penalty: use a negative weight): the mean over feet of ``shortfall * tanh(speed / speed_scale)``,
     where ``shortfall`` is how far the foot-sphere centre is below ``target_height`` as a fraction of the way up from
     ``rest_height`` (see ``gait_math.swing_clearance_penalty``). A planted foot costs ~0, a lifted swing foot costs 0 and a
     foot scuffing along the floor costs ~1. Unlike ``foot_sliding_exp`` it needs no contact flag, so a foot skimming just
     above the contact threshold is penalised too. Hard-gated on lin_x / lin_y / ang_z so standing and pitch/lean-only
     commands never see it.
 
-    Args:
-        feet_body_names: Foot rigid-body names, e.g. ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
-        target_height: Foot-sphere CENTRE height (m) at which the penalty reaches 0; 0.07 is ~4.8 cm of sole clearance.
-        rest_height: Centre height of a foot resting on the ground (the foot radius).
-        speed_scale: Contact-point speed (m/s) at which ``tanh`` reaches 0.76.
-        foot_radius: Foot collision-sphere radius, used to cancel the rolling term in the contact-point velocity.
+    @param env The environment.
+    @param feet_body_names Foot rigid-body names, e.g. ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
+    @param command_name Command term read by the gate.
+    @param asset_cfg Articulation configuration for the robot. Defaults to the "robot" asset.
+    @param target_height Foot-sphere CENTRE height (m) at which the penalty reaches 0; 0.07 is ~4.8 cm of sole clearance.
+    @param rest_height Centre height of a foot resting on the ground (the foot radius).
+    @param speed_scale Contact-point speed (m/s) at which ``tanh`` reaches 0.76.
+    @param foot_radius Foot collision-sphere radius, used to cancel the rolling term in the contact-point velocity.
+    @return Penalty per env, shape (num_envs,), in [0, 1].
     """
     asset: Articulation = env.scene[asset_cfg.name]
     feet_list, _ = asset.find_bodies(feet_body_names)

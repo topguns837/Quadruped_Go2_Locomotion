@@ -3,19 +3,20 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Measure foot dragging from a per-step trace (.npz): foot height by forward kinematics, swing apex, air time, duty.
+"""
+@brief Measure foot dragging from a per-step trace (.npz): foot height by forward kinematics, swing apex, air time, duty.
 
-The traces written by ``play.py --trace_out`` / ``sim2sim_mujoco.py --trace_out`` carry foot contact force but not foot
-height. This rebuilds the foot positions with the MuJoCo Go2 model (``go2_model.build_model``) from each step's
-``root_pos`` / ``root_quat`` / ``joint_pos`` (kinematics only, no physics), so the SAME analysis runs on an Isaac trace, a
-MuJoCo trace or a hardware trace that carries those fields.
+@details The traces written by ``play.py --trace_out`` / ``sim2sim_mujoco.py --trace_out`` carry foot contact force but
+not foot height. This rebuilds the foot positions with the MuJoCo Go2 model (``go2_model.build_model``) from each step's
+``root_pos`` / ``root_quat`` / ``joint_pos`` (kinematics only, no physics), so the SAME analysis runs on an Isaac trace,
+a MuJoCo trace or a hardware trace that carries those fields.
 
 It reports, over the steps where a lin/yaw velocity is commanded (the steps the gait terms act on):
-- swing apex clearance: peak foot-sphere centre height minus the foot radius (0.022 m), per swing, with its median and the
-  share of swings that never clear 2 cm / 4 cm  -> the direct dragging metric;
+- swing apex clearance: peak foot-sphere centre height minus the foot radius (0.022 m), per swing, with its median and
+  the share of swings that never clear 2 cm / 4 cm  -> the direct dragging metric;
 - duty (fraction of time a foot is down), median swing time, share of swings shorter than 80 ms;
-- the mean VALUE (before weight) of the training reward terms ``foot_swing_clearance`` and ``foot_lift`` as the env computes
-  them, and the weight that makes the clearance penalty cost a chosen budget (per second), for calibration.
+- the mean VALUE (before weight) of the training reward terms ``foot_swing_clearance`` and ``foot_lift`` as the env
+  computes them, and the weight that makes the clearance penalty cost a chosen budget (per second), for calibration.
 
 Foot speed is the contact-point speed, computed exactly as the env does (centre velocity corrected for rolling with the
 foot's angular velocity from the kinematics); ``stance_speed_floor`` is the median speed of planted feet, ~0 when nothing
@@ -46,8 +47,14 @@ LIFT_NEW = {"min_height": 0.07, "std": 0.03}  # iter5_gait_yaw
 
 
 def foot_kinematics(trace: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Foot-sphere centre positions (T, 4, 3), foot orientations (T, 4, 3, 3) and sphere radii (4,), world frame, from
-    root_pos / root_quat (wxyz) / joint_pos."""
+    """
+    @brief Foot-sphere centre positions, orientations and radii in the world frame, by forward kinematics.
+
+    @details Uses the MuJoCo Go2 model from go2_model.build_model; no physics is stepped.
+
+    @param trace Trace fields with root_pos, root_quat (wxyz), joint_pos and joint_names.
+    @return (positions (T, 4, 3), orientations (T, 4, 3, 3), sphere radii (4,)), feet in FOOT_GEOMS order.
+    """
     import sys
 
     import mujoco
@@ -74,7 +81,13 @@ def foot_kinematics(trace: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def angular_velocity_world(rot: np.ndarray, dt: float) -> np.ndarray:
-    """World-frame angular velocity (T, 4, 3) from a rotation-matrix sequence (T, 4, 3, 3), central differences."""
+    """
+    @brief World-frame angular velocity of each foot from a rotation-matrix sequence, by central differences.
+
+    @param rot Foot orientations, shape (T, 4, 3, 3).
+    @param dt Step period in seconds.
+    @return Angular velocity, shape (T, 4, 3); one-sided at the first and last step.
+    """
     nxt = np.concatenate([rot[1:], rot[-1:]], axis=0)
     prv = np.concatenate([rot[:1], rot[:-1]], axis=0)
     span = np.full(len(rot), 2.0 * dt)
@@ -86,11 +99,18 @@ def angular_velocity_world(rot: np.ndarray, dt: float) -> np.ndarray:
 
 
 def contact_point_speed(pos: np.ndarray, rot: np.ndarray, dt: float, radius: float = FOOT_RADIUS) -> np.ndarray:
-    """Horizontal speed (T, 4) of the point of each foot sphere that touches the ground.
+    """
+    @brief Horizontal speed of the point of each foot sphere that touches the ground.
 
-    Same formula as ``foot_sliding_exp`` / ``foot_swing_clearance`` in the env: the sphere CENTRE moves at w x r while a leg
-    rotates over a planted foot (a rolling term, ~0.06 m/s at 3 rad/s), so the contact point at ``-r z`` below the centre is
-    ``v_centre + w x (-r z) = v_centre + (-r w_y, +r w_x)``.
+    @details Same formula as ``foot_sliding_exp`` / ``foot_swing_clearance`` in the env: the sphere CENTRE moves at w x r
+    while a leg rotates over a planted foot (a rolling term, ~0.06 m/s at 3 rad/s), so the contact point at ``-r z`` below
+    the centre is ``v_centre + w x (-r z) = v_centre + (-r w_y, +r w_x)``.
+
+    @param pos Foot-sphere centre positions, shape (T, 4, 3).
+    @param rot Foot orientations, shape (T, 4, 3, 3).
+    @param dt Step period in seconds.
+    @param radius Foot-sphere radius (m).
+    @return Speeds in m/s, shape (T, 4).
     """
     v = np.gradient(pos, dt, axis=0)
     w = angular_velocity_world(rot, dt)
@@ -100,23 +120,54 @@ def contact_point_speed(pos: np.ndarray, rot: np.ndarray, dt: float, radius: flo
 
 
 def velocity_commanded(command: np.ndarray) -> np.ndarray:
+    """
+    @brief Per step: whether any of lin_x, lin_y or ang_z is commanded beyond CMD_EPS.
+
+    @param command Command per step, shape (T, >=3).
+    @return Boolean array of shape (T,).
+    """
     return (np.abs(command[:, :3]) > CMD_EPS).any(axis=1)
 
 
 def swing_clearance_value(z, speed, target_height, rest_height, speed_scale) -> np.ndarray:
-    """numpy twin of mdp/gait_math.swing_clearance_penalty (mean over feet, per step)."""
+    """
+    @brief numpy twin of mdp/gait_math.swing_clearance_penalty (mean over feet, per step).
+
+    @param z Foot-sphere centre heights, shape (T, 4).
+    @param speed Contact-point speeds, shape (T, 4).
+    @param target_height Height at or above which a foot costs nothing (m).
+    @param rest_height Foot-sphere centre height on the ground (m).
+    @param speed_scale Speed scale of the tanh (m/s).
+    @return Penalty per step, shape (T,).
+    """
     shortfall = np.clip((target_height - z) / (target_height - rest_height), 0.0, 1.0)
     return (shortfall * np.tanh(speed / speed_scale)).mean(axis=1)
 
 
 def foot_lift_value(z, down, min_height, std) -> np.ndarray:
-    """numpy twin of mdp/rewards.foot_lift_exp before the command gate (mean over feet, per step)."""
+    """
+    @brief numpy twin of mdp/rewards.foot_lift_exp before the command gate (mean over feet, per step).
+
+    @param z Foot-sphere centre heights, shape (T, 4).
+    @param down Boolean contact flags, shape (T, 4); feet in contact score 1.
+    @param min_height Height at or above which a swing foot scores 1 (m).
+    @param std Decay length of the kernel (m).
+    @return Score per step, shape (T,).
+    """
     k = np.exp(np.clip(z - min_height, None, 0.0) / std)
     return np.where(down, 1.0, k).mean(axis=1)
 
 
 def air_runs(down: np.ndarray, valid: np.ndarray):
-    """Yield (foot, start, end_exclusive) for each run of airborne steps that lies entirely inside ``valid``."""
+    """
+    @brief Each run of airborne steps for a foot that lies entirely inside the valid window.
+
+    @details Runs cut by the window ends are skipped because their length is unknown.
+
+    @param down Boolean contact flags, shape (T, F).
+    @param valid Boolean mask of the steps to count, shape (T,).
+    @return Generator of (foot, start, end_exclusive).
+    """
     T, F = down.shape
     for f in range(F):
         t = 0
@@ -132,6 +183,15 @@ def air_runs(down: np.ndarray, valid: np.ndarray):
 
 
 def analyse(trace: dict, pos: np.ndarray, rot: np.ndarray, *, budget: float = 1.0) -> dict:
+    """
+    @brief Foot-dragging metrics of one trace: swing apex, duty, swing time and the reward-term values.
+
+    @param trace Trace fields from load_trace.
+    @param pos Foot positions from foot_kinematics, shape (T, 4, 3).
+    @param rot Foot orientations from foot_kinematics, shape (T, 4, 3, 3).
+    @param budget Target cost of the clearance penalty, reward units per second, used for weight_for_budget.
+    @return Metrics by name; NaN where there is no sample.
+    """
     dt = float(trace["dt"])
     z = pos[:, :, 2]
     speed = contact_point_speed(pos, rot, dt)
@@ -155,6 +215,13 @@ def analyse(trace: dict, pos: np.ndarray, rot: np.ndarray, *, budget: float = 1.
     planted_z = z[down & keep[:, None]]
 
     def mean(x, mask):
+        """
+        @brief Mean of x over the masked steps.
+
+        @param x Per-step values.
+        @param mask Boolean mask of the steps to include.
+        @return The mean, or NaN when the mask is empty.
+        """
         return float(x[mask].mean()) if mask.any() else float("nan")
 
     clr_all = mean(clr * moving, keep)  # mean over ALL kept steps with the gate applied: what Episode_Reward averages
@@ -186,6 +253,13 @@ def analyse(trace: dict, pos: np.ndarray, rot: np.ndarray, *, budget: float = 1.
 
 
 def load_trace(path: str) -> dict:
+    """
+    @brief Load a trace .npz and check it has the fields the analysis needs.
+
+    @param path Trace file.
+    @return {field: array}.
+    @throws ValueError The trace lacks dt, joint_names, joint_pos, root_pos, root_quat, foot_force, command or fell.
+    """
     z = np.load(path, allow_pickle=True)
     missing = [k for k in ("dt", "joint_names", "joint_pos", "root_pos", "root_quat", "foot_force", "command", "fell")
                if k not in z.files]
@@ -195,6 +269,11 @@ def load_trace(path: str) -> dict:
 
 
 def main() -> int:
+    """
+    @brief CLI entry point: print the foot-clearance metrics of each trace and optionally write them as JSON.
+
+    @return 0.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("traces", nargs="+", help=".npz traces from play.py / sim2sim_mujoco.py --trace_out")
     ap.add_argument("--budget", type=float, default=1.0, help="target cost of the clearance penalty, reward units per second")

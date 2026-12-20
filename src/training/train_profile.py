@@ -290,8 +290,16 @@ def _check_override_path(path: str, src: str, dotted: str) -> None:
 
 
 def _check_architecture_is_constant(path: str, profile: TrainingProfile) -> None:
-    """Phases chain by resume from the previous phase's checkpoint, so every phase must have the same network input and
-    actuator model as the first; one that differs would load weights of the wrong shape or train at other gains."""
+    """
+    @brief Require every phase to have the same network input and actuator model as the first.
+
+    @details Phases chain by resume from the previous phase's checkpoint, so one that differs would load weights of the wrong
+    shape or train at other gains.
+
+    @param path Profile file path, used in error messages.
+    @param profile The loaded profile.
+    @throws ProfileError A later phase changes an architecture override.
+    """
     first = arch_overrides(profile, 0)
     for i in range(1, len(profile.phases)):
         arch = arch_overrides(profile, i)
@@ -305,8 +313,17 @@ def _check_architecture_is_constant(path: str, profile: TrainingProfile) -> None
 
 
 def _check_architecture(path: str, name: str, effective: dict[str, Any]) -> None:
-    """A half-set architecture is a mistake: the two observation groups share one history window, and the two actuator
-    groups share one nominal gain (the PD-gain randomisation scales a single value)."""
+    """
+    @brief Reject a half-set architecture.
+
+    @details The two observation groups share one history window, and the two actuator groups share one nominal gain (the
+    PD-gain randomisation scales a single value).
+
+    @param path Profile file path, used in error messages.
+    @param name Phase name, used in error messages.
+    @param effective The phase's flat overrides from effective_overrides.
+    @throws ProfileError history_length is set on one observation group only, or a gain on one actuator group only.
+    """
     hist = [k for k in _HISTORY_KEYS if k in effective]
     if hist and len(hist) != len(_HISTORY_KEYS):
         missing = [k for k in _HISTORY_KEYS if k not in effective]
@@ -386,23 +403,43 @@ def flatten_overrides(d: dict[str, Any]) -> list[str]:
 # ----------------------------------------------------------------------------------------------------------------
 
 def effective_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
-    """The flat ``{dotted.key: value}`` overrides a phase runs with: the profile's global overrides, then the phase's own
-    (the phase wins). Values are the raw YAML values."""
+    """
+    @brief The flat ``{dotted.key: value}`` overrides a phase runs with.
+
+    @details The profile's global overrides, then the phase's own (the phase wins). Values are the raw YAML values.
+
+    @param profile Loaded training profile.
+    @param phase_idx 0-based index of the phase.
+    @return The merged overrides.
+    """
     merged = _flatten_map(profile.overrides)
     merged.update(_flatten_map(profile.phases[phase_idx].overrides))
     return merged
 
 
 def format_overrides(overrides: dict[str, Any]) -> list[str]:
-    """Hydra ``key=value`` arguments, sorted by key."""
+    """
+    @brief Hydra ``key=value`` arguments, sorted by key.
+
+    @param overrides Flat overrides from effective_overrides.
+    @return Sorted key=value strings.
+    """
     return sorted(f"{k}={_format_value(v)}" for k, v in overrides.items())
 
 
 def arch_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
-    """The subset of a phase's overrides that fixes the network input and the actuator model (observations, actuator
-    gains, the pinned height command, the filter cutoff). These are what a checkpoint is tied to, and the only ones that
-    also make sense for play / sim2sim, whose env configs disable the events and rewards a training run overrides.
-    Training-time observation noise is excluded: those evaluations run noise-free (the PLAY config zeroes it)."""
+    """
+    @brief The subset of a phase's overrides that fixes the network input and the actuator model.
+
+    @details Observations, actuator gains, the pinned height command and the filter cutoff. These are what a checkpoint is
+    tied to, and the only ones that also make sense for play / sim2sim, whose env configs disable the events and rewards a
+    training run overrides. Training-time observation noise is excluded: those evaluations run noise-free (the PLAY config
+    zeroes it).
+
+    @param profile Loaded training profile.
+    @param phase_idx 0-based index of the phase.
+    @return The architecture overrides, flat.
+    """
     return {
         k: v
         for k, v in effective_overrides(profile, phase_idx).items()

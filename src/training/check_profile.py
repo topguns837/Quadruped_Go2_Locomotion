@@ -3,12 +3,13 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Pre-flight: does this training profile build the network input the checkpoint it resumes expects?
+"""
+@brief Pre-flight: does this training profile build the network input the checkpoint it resumes expects?
 
-Resolves the profile's Hydra overrides on the real env config (as training does), builds the environment with a few envs,
-reads the observation widths the policy (actor) and critic groups actually produce, and, with ``--checkpoint``, compares them
-with the checkpoint's first-layer input widths. Prints one JSON line and exits 1 on a mismatch, so a wrong architecture
-fails in under a minute instead of after a launch (``size mismatch ... [256, 47] vs [256, 288]``).
+@details Resolves the profile's Hydra overrides on the real env config (as training does), builds the environment with a
+few envs, reads the observation widths the policy (actor) and critic groups actually produce, and, with ``--checkpoint``,
+compares them with the checkpoint's first-layer input widths. Prints one JSON line and exits 1 on a mismatch, so a wrong
+architecture fails in under a minute instead of after a launch (``size mismatch ... [256, 47] vs [256, 288]``).
 
     ../IsaacLab/isaaclab.sh -p src/training/check_profile.py --profile iter5_gait_yaw \\
         --checkpoint logs/rsl_rl/go2_kp40_iter5_gait_yaw/run_iter5_gait_yaw/model_24999.pt
@@ -29,6 +30,12 @@ import train_profile as tp  # noqa: E402  (pure python)
 
 
 def main() -> int:
+    """
+    @brief CLI entry point: build the profile's env and compare its observation widths with a checkpoint.
+
+    @return 0 when the widths are built (and match the checkpoint, if one is given), 1 otherwise. The process leaves through
+    os._exit with the same code, because closing Kit can hang or swallow the exit status.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--profile", required=True, help="profile name (src/training/profiles/<name>.yaml) or a path")
     parser.add_argument("--phase", type=int, default=None, help="1-based phase whose overrides to use (default: the last)")
