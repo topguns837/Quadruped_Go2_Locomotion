@@ -581,6 +581,22 @@ The report and the coverage report (`htmlcov/index.html`) are written to `logs/h
 
 For VS Code, run the workspace task `setup_python_env` to improve Pylance resolution of Isaac Sim packages.
 
+### API documentation (Doxygen)
+
+An HTML reference for everything in `src/` (tests excluded), with class, call and caller graphs. It runs on the host,
+without Isaac Sim, and needs `doxygen` and `graphviz` (`sudo apt-get install doxygen graphviz`):
+
+```bash
+bash docs/build_docs.sh
+```
+
+Then open `docs/api/html/index.html`. Warnings, such as undocumented members, go to `docs/api/doxygen_warnings.log`.
+The output is gitignored. The settings are in the [`Doxyfile`](Doxyfile); the script is
+[`docs/build_docs.sh`](docs/build_docs.sh).
+
+Code comments use Doxygen commands inside the docstrings: `@brief` first, then `@param` for each argument, `@return`,
+and `@note` or `@details` for the reasoning.
+
 ## Troubleshooting
 
 - **Pylance cannot resolve Isaac/Omniverse modules.** Add `"python.analysis.extraPaths": ["<path-to-repo>/src/env"]`
