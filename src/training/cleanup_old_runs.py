@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Delete old training-run folders under logs/rsl_rl/<experiment_name>/ to reclaim disk space.
+"""
+@brief Delete old training-run folders under `logs/rsl_rl/<experiment_name>/` to reclaim disk space.
 
-Pure Python, no Isaac Sim needed -- run with plain `python3`, not the `isaaclab -p` launcher.
+@details Pure Python, no Isaac Sim needed -- run with plain `python3`, not the `isaaclab -p` launcher.
 
 Each run folder (`logs/rsl_rl/<experiment_name>/<timestamp>/`) holds its own checkpoints, TensorBoard events, and
 `step_diagnostics.log`; these accumulate indefinitely across training sessions (measured: 24 folders, 5.4 GB, under
@@ -35,16 +36,35 @@ DEFAULT_LOGDIR = "logs/rsl_rl/go2_with_pitch_lean_and_height_control_ppo"
 
 @dataclass
 class RunFolder:
+    """
+    @brief One training-run folder and the facts the cleanup listing prints about it.
+
+    @details path is the run folder, size_bytes its total size on disk, latest_checkpoint the name of its
+    highest `model_<N>.pt` (None when it has none).
+    """
+
     path: Path
     size_bytes: int
     latest_checkpoint: str | None
 
 
 def _dir_size(path: Path) -> int:
+    """
+    @brief Total size of every file under a folder, recursively.
+
+    @param path Folder to measure.
+    @return Size in bytes.
+    """
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
 def _latest_checkpoint(path: Path) -> str | None:
+    """
+    @brief The highest-numbered `model_<N>.pt` directly inside a run folder.
+
+    @param path Run folder to search.
+    @return File name of that checkpoint, or None when the folder has none.
+    """
     checkpoints = sorted(
         path.glob("model_*.pt"), key=lambda p: int(p.stem.split("_")[1]) if p.stem.split("_")[1].isdigit() else -1
     )
@@ -52,6 +72,12 @@ def _latest_checkpoint(path: Path) -> str | None:
 
 
 def _human(num_bytes: int) -> str:
+    """
+    @brief Format a byte count with a binary unit (B, KB, MB, GB, TB, PB).
+
+    @param num_bytes Size in bytes.
+    @return Text such as 5.4GB, one decimal place.
+    """
     size = float(num_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if size < 1024.0:
@@ -61,7 +87,14 @@ def _human(num_bytes: int) -> str:
 
 
 def list_run_folders(logdir: Path) -> list[RunFolder]:
-    """Sorted oldest-first by folder name (the timestamp format sorts chronologically)."""
+    """
+    @brief Every run folder under an experiment directory, oldest first.
+
+    @details Sorted by folder name; the timestamp format sorts chronologically.
+
+    @param logdir Experiment directory (`logs/rsl_rl/<experiment>`).
+    @return One RunFolder per subfolder; an empty list when logdir does not exist.
+    """
     if not logdir.is_dir():
         return []
     folders = sorted(p for p in logdir.iterdir() if p.is_dir())
@@ -69,6 +102,11 @@ def list_run_folders(logdir: Path) -> list[RunFolder]:
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: list the run folders, and delete the older ones only with --yes.
+
+    @throws ValueError --keep is below 1.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--logdir", type=str, default=DEFAULT_LOGDIR, help="Experiment directory to clean up.")
     parser.add_argument(

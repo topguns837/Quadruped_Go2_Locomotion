@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Run logging for the wireless relay stack: events, per-packet CSVs, histograms, /proc readers, metadata.
+"""
+@brief Run logging for the wireless relay stack: events, per-packet CSVs, histograms, /proc readers, metadata.
 
-Used by relay_jetson.py, deploy_real_wireless.py and fake_robot.py so that a long test leaves files that can be
+@details Used by relay_jetson.py, deploy_real_wireless.py and fake_robot.py so that a long test leaves files that can be
 fetched and analysed afterwards (src/deploy/tools/analyze_soak.py). Pure standard library, Python 3.8 compatible,
 torch-free, SDK-free.
 
@@ -35,16 +36,31 @@ import time
 
 
 class Clock:
-    """Seconds since construction (monotonic) plus wall time, so every row can carry both."""
+    """
+    @brief Seconds since construction (monotonic) plus wall time, so every row can carry both.
+    """
 
     def __init__(self):
+        """
+        @brief Record the monotonic start time and the wall time at start.
+        """
         self._m0 = time.monotonic()
         self.wall0 = time.time()
 
     def mono(self) -> float:
+        """
+        @brief Seconds since construction (monotonic).
+
+        @return Elapsed seconds.
+        """
         return time.monotonic() - self._m0
 
     def wall(self) -> float:
+        """
+        @brief Current wall time.
+
+        @return Epoch seconds.
+        """
         return time.time()
 
 
@@ -54,15 +70,28 @@ class Clock:
 
 
 class EventLog:
-    """Timestamped text log. Thread-safe; each line is flushed immediately (events are rare and valuable)."""
+    """
+    @brief Timestamped text log. Thread-safe; each line is flushed immediately (events are rare and valuable).
+    """
 
     def __init__(self, path: str, clock: Clock):
+        """
+        @brief Open the log for appending, line buffered.
+
+        @param path Log file.
+        @param clock Clock for the timestamps.
+        """
         self._f = open(path, "a", buffering=1)
         self._lock = threading.Lock()
         self._clock = clock
         self.errors = 0
 
     def write(self, text: str) -> None:
+        """
+        @brief Append one timestamped line; errors are counted, never raised.
+
+        @param text Line text.
+        """
         try:
             line = f"{self._clock.mono():10.3f} {self._clock.wall():.3f} {text.rstrip()}\n"
             with self._lock:
@@ -71,6 +100,9 @@ class EventLog:
             self.errors += 1
 
     def close(self) -> None:
+        """
+        @brief Close the file, ignoring errors.
+        """
         try:
             with self._lock:
                 self._f.close()
@@ -79,10 +111,19 @@ class EventLog:
 
 
 class Tee(io.TextIOBase):
-    """Replaces sys.stdout/sys.stderr: everything still reaches the terminal and every complete line is also
-    written to the events log. Lets existing print() calls become logged events without editing them."""
+    """
+    @brief Replaces sys.stdout/sys.stderr: everything still reaches the terminal and every complete line is also written
+    to the events log. Lets existing print() calls become logged events without editing them.
+    """
 
     def __init__(self, original, events: EventLog, prefix: str = ""):
+        """
+        @brief Wrap a stream.
+
+        @param original Stream that still receives everything (the terminal).
+        @param events Event log the complete lines are copied to.
+        @param prefix Text put before each copied line.
+        """
         self._orig = original
         self._events = events
         self._prefix = prefix
@@ -90,6 +131,12 @@ class Tee(io.TextIOBase):
         self._lock = threading.Lock()
 
     def write(self, s: str) -> int:
+        """
+        @brief Write to the original stream and copy each complete non-blank line to the event log.
+
+        @param s Text to write.
+        @return len(s).
+        """
         try:
             self._orig.write(s)
         except Exception:  # noqa: BLE001
@@ -103,18 +150,31 @@ class Tee(io.TextIOBase):
         return len(s)
 
     def flush(self) -> None:
+        """
+        @brief Flush the original stream, ignoring errors.
+        """
         try:
             self._orig.flush()
         except Exception:  # noqa: BLE001
             pass
 
     def isatty(self) -> bool:
+        """
+        @brief Whether the original stream is a terminal.
+
+        @return False when it cannot tell.
+        """
         try:
             return self._orig.isatty()
         except Exception:  # noqa: BLE001
             return False
 
     def fileno(self) -> int:
+        """
+        @brief File descriptor of the original stream.
+
+        @return The descriptor.
+        """
         return self._orig.fileno()
 
 
@@ -124,6 +184,12 @@ class Tee(io.TextIOBase):
 
 
 def _fmt(v) -> str:
+    """
+    @brief Format one CSV value: floats with 6 decimals, and nan/inf spelled out.
+
+    @param v Value.
+    @return The text.
+    """
     if isinstance(v, float):
         if math.isnan(v):
             return "nan"
@@ -134,9 +200,17 @@ def _fmt(v) -> str:
 
 
 class CsvLog:
-    """CSV file with an in-memory buffer. row() is cheap and thread-safe; flush() writes to disk."""
+    """
+    @brief CSV file with an in-memory buffer. row() is cheap and thread-safe; flush() writes to disk.
+    """
 
     def __init__(self, path: str, header):
+        """
+        @brief Create the file and write the header.
+
+        @param path CSV file (overwritten).
+        @param header Column names.
+        """
         self.path = path
         self.header = list(header)
         self._f = open(path, "w", buffering=1 << 16)
@@ -146,6 +220,12 @@ class CsvLog:
         self.rows = 0
 
     def row(self, *values) -> None:
+        """
+        @brief Buffer one row in memory.
+
+        @param values One value per column.
+        @throws ValueError The number of values does not match the header.
+        """
         if len(values) != len(self.header):
             raise ValueError(f"{self.path}: {len(values)} values for {len(self.header)} columns")
         line = ",".join(_fmt(v) for v in values)
@@ -154,6 +234,9 @@ class CsvLog:
             self.rows += 1
 
     def flush(self) -> None:
+        """
+        @brief Write the buffered rows to disk.
+        """
         with self._lock:
             lines, self._buf = self._buf, []
         if lines:
@@ -161,6 +244,9 @@ class CsvLog:
             self._f.flush()
 
     def close(self) -> None:
+        """
+        @brief Flush and close, ignoring errors.
+        """
         try:
             self.flush()
             self._f.close()
@@ -174,12 +260,22 @@ class CsvLog:
 
 
 class Histogram:
-    """Fixed log-spaced histogram of non-negative values (default unit: milliseconds) with exact count, sum, min,
-    max and exact counts above chosen thresholds. O(1) per sample, constant memory, so it can sit in a 500 Hz
-    path. Percentiles are bin-upper-edge estimates (about 12% resolution at 20 bins per decade); the maximum and the
-    threshold counts are exact."""
+    """
+    @brief Fixed log-spaced histogram of non-negative values (default unit: milliseconds) with exact count, sum, min,
+    max and exact counts above chosen thresholds. O(1) per sample, constant memory, so it can sit in a 500 Hz path.
+    Percentiles are bin-upper-edge estimates (about 12% resolution at 20 bins per decade); the maximum and the threshold
+    counts are exact.
+    """
 
     def __init__(self, lo: float = 0.05, hi: float = 5000.0, bins_per_decade: int = 20, thresholds=(4.0, 10.0, 20.0)):
+        """
+        @brief Empty histogram.
+
+        @param lo Upper edge of the first bin; smaller values land there.
+        @param hi Values above this land in the overflow bin.
+        @param bins_per_decade Resolution.
+        @param thresholds Values whose exceedance counts are kept exactly.
+        """
         self.lo, self.hi, self.bpd = lo, hi, bins_per_decade
         self._n = int(math.ceil(math.log10(hi / lo) * bins_per_decade)) + 1
         self.counts = [0] * (self._n + 1)  # last bin = overflow
@@ -191,6 +287,11 @@ class Histogram:
         self.max = 0.0
 
     def add(self, x: float) -> None:
+        """
+        @brief Add one sample.
+
+        @param x Non-negative value.
+        """
         self.count += 1
         self.total += x
         if x > self.max:
@@ -209,6 +310,11 @@ class Histogram:
         self.counts[i] += 1
 
     def merge(self, other: Histogram) -> None:
+        """
+        @brief Add another histogram's samples to this one.
+
+        @param other Histogram with the same bins and thresholds.
+        """
         self.count += other.count
         self.total += other.total
         self.max = max(self.max, other.max)
@@ -219,10 +325,22 @@ class Histogram:
             self.above[t] += other.above.get(t, 0)
 
     def _edge(self, i: int) -> float:
+        """
+        @brief Upper edge of bin i.
+
+        @param i Bin index.
+        @return The edge value.
+        """
         return self.lo * 10 ** (i / self.bpd) if i > 0 else self.lo
 
     def percentile(self, p: float) -> float:
-        """Estimate of the p-th percentile (0-100): the upper edge of the bin that contains it. p=100 is the exact max."""
+        """
+        @brief Estimate of the p-th percentile (0-100): the upper edge of the bin that contains it. p=100 is the exact
+        max.
+
+        @param p Percentile, 0 to 100.
+        @return The estimate; 0.0 when empty.
+        """
         if self.count == 0:
             return 0.0
         if p >= 100:
@@ -237,9 +355,19 @@ class Histogram:
 
     @property
     def mean(self) -> float:
+        """
+        @brief Exact mean of the samples.
+
+        @return The mean; 0.0 when empty.
+        """
         return self.total / self.count if self.count else 0.0
 
     def summary(self) -> dict:
+        """
+        @brief Compact statistics.
+
+        @return {count, mean, min, p50, p95, p99, max, `n_over_<threshold>...}`.
+        """
         d = {"count": self.count, "mean": self.mean, "min": 0.0 if self.count == 0 else self.min,
              "p50": self.percentile(50), "p95": self.percentile(95), "p99": self.percentile(99), "max": self.max}
         for t in self.thresholds:
@@ -247,6 +375,11 @@ class Histogram:
         return d
 
     def to_dict(self) -> dict:
+        """
+        @brief Full histogram for JSON.
+
+        @return {lo, hi, bins_per_decade, counts, summary}.
+        """
         return {"lo": self.lo, "hi": self.hi, "bins_per_decade": self.bpd, "counts": self.counts,
                 "summary": self.summary()}
 
@@ -257,7 +390,12 @@ class Histogram:
 
 
 def parse_proc_net_wireless(text: str) -> dict:
-    """{iface: {"link": q, "level": dBm, "noise": dBm}} from /proc/net/wireless text (wext drivers only)."""
+    """
+    @brief {iface: {"link": q, "level": dBm, "noise": dBm}} from /proc/net/wireless text (wext drivers only).
+
+    @param text Contents of /proc/net/wireless.
+    @return Per-interface link quality.
+    """
     out = {}
     for line in text.splitlines():
         if ":" not in line or "|" in line:
@@ -275,7 +413,12 @@ def parse_proc_net_wireless(text: str) -> dict:
 
 
 def parse_proc_net_dev(text: str) -> dict:
-    """{iface: {rx_bytes, rx_packets, rx_errs, rx_drop, tx_bytes, tx_packets, tx_errs, tx_drop}}."""
+    """
+    @brief {iface: {rx_bytes, rx_packets, rx_errs, rx_drop, tx_bytes, tx_packets, tx_errs, tx_drop}}.
+
+    @param text Contents of /proc/net/dev.
+    @return Per-interface counters.
+    """
     out = {}
     for line in text.splitlines():
         if ":" not in line or "|" in line:
@@ -294,6 +437,12 @@ def parse_proc_net_dev(text: str) -> dict:
 
 
 def _read(path: str) -> str:
+    """
+    @brief Read a whole file.
+
+    @param path File to read.
+    @return Its text, or an empty string when it cannot be read.
+    """
     try:
         with open(path) as f:
             return f.read()
@@ -302,6 +451,11 @@ def _read(path: str) -> str:
 
 
 def read_loadavg() -> tuple:
+    """
+    @brief System load averages.
+
+    @return (1 min, 5 min, 15 min), NaN when unreadable.
+    """
     p = _read("/proc/loadavg").split()
     try:
         return float(p[0]), float(p[1]), float(p[2])
@@ -310,7 +464,11 @@ def read_loadavg() -> tuple:
 
 
 def read_thermal_max_c() -> float:
-    """Hottest thermal zone in degrees C (nan if none readable)."""
+    """
+    @brief Hottest thermal zone in degrees C (nan if none readable).
+
+    @return Temperature in degrees C, or NaN.
+    """
     best = math.nan
     base = "/sys/class/thermal"
     try:
@@ -329,13 +487,23 @@ def read_thermal_max_c() -> float:
 
 
 class ProcCpu:
-    """CPU use of this process, in percent of ONE core, between successive calls."""
+    """
+    @brief CPU use of this process, in percent of ONE core, between successive calls.
+    """
 
     def __init__(self):
+        """
+        @brief Take the first CPU-time sample.
+        """
         self._tck = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
         self._last = (time.monotonic(), self._cpu_s())
 
     def _cpu_s(self) -> float:
+        """
+        @brief CPU seconds used by this process (user + system).
+
+        @return Seconds; process_time() when /proc is unreadable.
+        """
         p = _read("/proc/self/stat")
         try:
             rest = p[p.rindex(")") + 2:].split()
@@ -344,6 +512,11 @@ class ProcCpu:
             return time.process_time()
 
     def percent(self) -> float:
+        """
+        @brief CPU use since the previous call.
+
+        @return Percent of one core.
+        """
         now, cpu = time.monotonic(), self._cpu_s()
         t0, c0 = self._last
         self._last = (now, cpu)
@@ -351,13 +524,25 @@ class ProcCpu:
 
 
 class NetCounters:
-    """Per-interval deltas of /proc/net/dev counters for one interface."""
+    """
+    @brief Per-interval deltas of /proc/net/dev counters for one interface.
+    """
 
     def __init__(self, iface: str):
+        """
+        @brief Take the first counter sample.
+
+        @param iface Network interface name.
+        """
         self.iface = iface
         self._last = parse_proc_net_dev(_read("/proc/net/dev")).get(iface)
 
     def delta(self) -> dict:
+        """
+        @brief Counter changes since the previous call.
+
+        @return {counter: delta}; empty when the interface is missing now or was before.
+        """
         cur = parse_proc_net_dev(_read("/proc/net/dev")).get(self.iface)
         if cur is None or self._last is None:
             self._last = cur
@@ -368,6 +553,12 @@ class NetCounters:
 
 
 def wireless_now(iface: str) -> dict:
+    """
+    @brief Current link quality of one wireless interface.
+
+    @param iface Interface name.
+    @return {link, level, noise}, or empty when unavailable.
+    """
     return parse_proc_net_wireless(_read("/proc/net/wireless")).get(iface, {})
 
 
@@ -377,6 +568,12 @@ def wireless_now(iface: str) -> dict:
 
 
 def file_sha256(path: str) -> str:
+    """
+    @brief SHA-256 of a file, for meta.json.
+
+    @param path File to hash.
+    @return Hex digest, or unreadable.
+    """
     try:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -388,6 +585,15 @@ def file_sha256(path: str) -> str:
 
 
 def base_meta(component: str, run_id: str, argv, files=()) -> dict:
+    """
+    @brief Common metadata of a run: component, host, Python, platform and source-file hashes.
+
+    @param component Component name (relay, desktop, fake_robot).
+    @param run_id Run identifier shared by the components.
+    @param argv Command line.
+    @param files Files whose SHA-256 is recorded.
+    @return Metadata dict for meta.json.
+    """
     return {
         "component": component, "run_id": run_id, "argv": list(argv), "hostname": socket.gethostname(),
         "python": sys.version.split()[0], "platform": platform.platform(), "machine": platform.machine(),
@@ -398,6 +604,12 @@ def base_meta(component: str, run_id: str, argv, files=()) -> dict:
 
 
 def jsonable(obj):
+    """
+    @brief Convert a value to something json.dump accepts: NaN/inf become None, unknown types become str.
+
+    @param obj Value to convert (recursively).
+    @return The converted value.
+    """
     if isinstance(obj, dict):
         return {str(k): jsonable(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
@@ -410,10 +622,18 @@ def jsonable(obj):
 
 
 class RunLog:
-    """One component's log directory: events.log, any number of CSVs, meta.json, summary.json.
-    `log_dir=None` makes every method a harmless no-op so callers need no `if` around logging."""
+    """
+    @brief One component's log directory: events.log, any number of CSVs, meta.json, summary.json. `log_dir=None` makes
+    every method a harmless no-op so callers need no `if` around logging.
+    """
 
     def __init__(self, log_dir, component: str):
+        """
+        @brief Create the log folder and events.log, unless log_dir is None.
+
+        @param log_dir Folder for the logs; None disables logging.
+        @param component Component name.
+        """
         self.enabled = log_dir is not None
         self.component = component
         self.clock = Clock()
@@ -428,6 +648,13 @@ class RunLog:
             self.events = EventLog(os.path.join(log_dir, "events.log"), self.clock)
 
     def csv(self, name: str, header):
+        """
+        @brief Create a CSV log in the run folder; it is flushed by the flusher and closed by close().
+
+        @param name File name.
+        @param header Column names.
+        @return A CsvLog, or a no-op stand-in when logging is disabled.
+        """
         if not self.enabled:
             return _NullCsv()
         c = CsvLog(os.path.join(self.dir, name), header)
@@ -435,17 +662,30 @@ class RunLog:
         return c
 
     def event(self, text: str) -> None:
+        """
+        @brief Write one line to events.log.
+
+        @param text Line text.
+        """
         if self.enabled:
             self.events.write(text)
 
     def tee_stdio(self) -> None:
-        """Copy everything printed from now on into events.log (stdout lines as-is, stderr lines prefixed)."""
+        """
+        @brief Copy everything printed from now on into events.log (stdout lines as-is, stderr lines prefixed).
+        """
         if self.enabled and self._orig_streams is None:
             self._orig_streams = (sys.stdout, sys.stderr)
             sys.stdout = Tee(sys.stdout, self.events)
             sys.stderr = Tee(sys.stderr, self.events, prefix="[stderr] ")
 
     def write_json(self, name: str, obj) -> None:
+        """
+        @brief Write a JSON file in the run folder atomically; failures become an event.
+
+        @param name File name.
+        @param obj Value, passed through jsonable.
+        """
         if not self.enabled:
             return
         try:
@@ -457,10 +697,18 @@ class RunLog:
             self.event(f"[runlog] could not write {name}: {e!r}")
 
     def start_flusher(self, period: float = 1.0) -> None:
+        """
+        @brief Start a daemon thread that flushes every CSV log periodically.
+
+        @param period Seconds between flushes.
+        """
         if not self.enabled or self._flusher is not None:
             return
 
         def loop():
+            """
+            @brief Flusher thread body.
+            """
             while not self._flush_stop.wait(period):
                 self.flush()
 
@@ -468,6 +716,9 @@ class RunLog:
         self._flusher.start()
 
     def flush(self) -> None:
+        """
+        @brief Flush every CSV log; failures become events.
+        """
         for c in self._csvs:
             try:
                 c.flush()
@@ -475,6 +726,9 @@ class RunLog:
                 self.event(f"[runlog] flush failed for {c.path}: {e!r}")
 
     def close(self) -> None:
+        """
+        @brief Stop the flusher, restore stdout/stderr, flush and close every file.
+        """
         if not self.enabled:
             return
         self._flush_stop.set()
@@ -489,14 +743,29 @@ class RunLog:
 
 
 class _NullCsv:
+    """
+    @brief No-op CsvLog used when logging is disabled.
+    """
+
     path = ""
     rows = 0
 
     def row(self, *values) -> None:
+        """
+        @brief Ignore a row.
+
+        @param values Ignored.
+        """
         pass
 
     def flush(self) -> None:
+        """
+        @brief Do nothing.
+        """
         pass
 
     def close(self) -> None:
+        """
+        @brief Do nothing.
+        """
         pass

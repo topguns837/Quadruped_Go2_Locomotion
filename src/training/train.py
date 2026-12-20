@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Script to train RL agent with RSL-RL."""
+"""
+@brief Script to train RL agent with RSL-RL.
+"""
 
 """Launch Isaac Sim Simulator first."""
 
@@ -116,7 +118,12 @@ torch.backends.cudnn.benchmark = False
 
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
-    """Train with RSL-RL agent."""
+    """
+    @brief Train with RSL-RL agent.
+
+    @param env_cfg Environment config, resolved by Hydra from the task registry and the CLI overrides.
+    @param agent_cfg RSL-RL runner config, resolved the same way.
+    """
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
@@ -224,6 +231,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     _save_checkpoint = runner.save
 
     def _save_with_curriculum(path, *save_args, **save_kwargs):
+        """
+        @brief Replacement for runner.save that also writes `curriculum_<N>.pt` next to `model_<N>.pt`.
+
+        @details The curriculum state (difficulty_scale and per-env terrain levels) lives in the env process, not
+        in the RSL-RL checkpoint, so it is saved here and restored on resume.
+
+        @param path Checkpoint path, ending in `model_<N>.pt`.
+        @param save_args Extra positional arguments forwarded to the original runner.save.
+        @param save_kwargs Extra keyword arguments forwarded to the original runner.save.
+        """
         _save_checkpoint(path, *save_args, **save_kwargs)
         torch.save(get_curriculum_state(env), re.sub(r"model_(\d+)\.pt$", r"curriculum_\1.pt", path))
 

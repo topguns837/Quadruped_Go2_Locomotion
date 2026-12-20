@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Custom Unitree Go2 with Open Manipulator X configuration for this project.
+"""
+@brief Custom Unitree Go2 with Open Manipulator X configuration for this project.
 
-Bundles the Go2 + Open Manipulator X USD and actuator model into the package
+@details Bundles the Go2 + Open Manipulator X USD and actuator model into the package
 so it can be used without depending on isaaclab_assets.robots.unitree.
 """
 

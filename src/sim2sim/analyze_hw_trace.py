@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Analyse a hardware (or sim) policy trace for the ~25 Hz 'shaking' limit cycle.
+"""
+@brief Analyse a hardware (or sim) policy trace for the ~25 Hz 'shaking' limit cycle.
 
+@details
 Pure numpy -- no Isaac Sim, no torch, no robot. Reads a `policy_trace.npz` written by `src/deploy/deploy_real.py`
 (`logs/hardware_dashboard/<ts>/policy_trace.npz`; fields: step, t, obs[:,47], raw_action[:,12], sent_target,
 kp, n_slew_clipped, n_tethered, tau_est, joint_vel, foot_force, quat_wxyz, gyro, joint_order) OR a sim trace
@@ -39,6 +41,12 @@ ACTION_KEYS = ("raw_action", "action")  # hardware vs sim field name for the pol
 
 
 def load(path: str) -> dict[str, np.ndarray]:
+    """
+    @brief Load every array of a trace .npz, skipping object arrays that cannot be read without pickle.
+
+    @param path Trace .npz file.
+    @return {field: array}.
+    """
     out = {}
     with np.load(path, allow_pickle=True) as z:
         for k in z.files:
@@ -50,6 +58,13 @@ def load(path: str) -> dict[str, np.ndarray]:
 
 
 def action_of(t: dict[str, np.ndarray]) -> np.ndarray:
+    """
+    @brief The policy action field of a trace (raw_action on hardware, action in sim).
+
+    @param t Trace fields from load.
+    @return Actions as a float array (T, 12).
+    @throws KeyError The trace has neither field.
+    """
     for k in ACTION_KEYS:
         if k in t:
             return np.asarray(t[k], dtype=float)
@@ -57,6 +72,12 @@ def action_of(t: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def dt_of(t: dict[str, np.ndarray]) -> float:
+    """
+    @brief The trace's control period: median step of t, else its dt field, else 0.02 s.
+
+    @param t Trace fields from load.
+    @return Period in seconds.
+    """
     if "t" in t and len(t["t"]) > 1:
         return float(np.median(np.diff(t["t"])))
     if "dt" in t:
@@ -65,14 +86,28 @@ def dt_of(t: dict[str, np.ndarray]) -> float:
 
 
 def lag1(x: np.ndarray) -> float:
-    """Lag-1 autocorrelation of a 1-D signal (0 if flat)."""
+    """
+    @brief Lag-1 autocorrelation of a 1-D signal (0 if flat).
+
+    @param x 1-D signal.
+    @return Autocorrelation in [-1, 1]; strongly negative means step-to-step sign flips (buzz).
+    """
     x = x - x.mean()
     denom = float((x * x).sum())
     return float((x[1:] * x[:-1]).sum() / denom) if denom > 1e-12 else 0.0
 
 
 def buzz_metrics(act: np.ndarray, dt: float, tau=None, jv=None, gyro=None) -> dict:
-    """Buzz metrics over a slab of consecutive steps (act: (T,12))."""
+    """
+    @brief Buzz metrics over a slab of consecutive steps (act: (T,12)).
+
+    @param act Actions over the window, shape (T, 12).
+    @param dt Control period in seconds.
+    @param tau Estimated joint torques over the window, or None.
+    @param jv Joint velocities over the window, or None.
+    @param gyro Body angular velocity over the window, or None.
+    @return {steps, dact_mean, lag1, near_nyq_pct, ...}; only steps when the window has fewer than 3 samples.
+    """
     out: dict[str, float] = {"steps": len(act)}
     if len(act) < 3:
         return out
@@ -96,11 +131,26 @@ def buzz_metrics(act: np.ndarray, dt: float, tau=None, jv=None, gyro=None) -> di
 
 
 def windows(n: int, step: int):
+    """
+    @brief Consecutive [start, stop) index windows covering n samples.
+
+    @param n Number of samples.
+    @param step Window length in samples.
+    @return Generator of (start, stop) pairs; the last window may be shorter.
+    """
     for a in range(0, n, step):
         yield a, min(a + step, n)
 
 
 def analyse_one(path: str, window_s: float, onset_lag1: float) -> list[str]:
+    """
+    @brief Analyse one trace: per-window buzz table and the buzz onset.
+
+    @param path Trace .npz file.
+    @param window_s Window length in seconds for the per-window table.
+    @param onset_lag1 Lag-1 autocorrelation at or below which a window counts as buzzing.
+    @return Markdown report lines.
+    """
     t = load(path)
     act = action_of(t)
     dt = dt_of(t)
@@ -166,6 +216,9 @@ def analyse_one(path: str, window_s: float, onset_lag1: float) -> list[str]:
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: print the buzz report for each trace given.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("traces", nargs="+", help="one or more policy_trace.npz / sim trace .npz")
     ap.add_argument("--window_s", type=float, default=2.0, help="window size for the per-window table (s)")

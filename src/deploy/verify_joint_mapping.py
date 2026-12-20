@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Hardware-free end-to-end check that each joint's command reaches the motor that IS that joint.
+"""
+@brief Hardware-free end-to-end check that each joint's command reaches the motor that IS that joint.
 
-Runs the REAL deploy_real.publish_low_cmd against stand-in message objects (no DDS, no robot, no network),
+@details Runs the REAL deploy_real.publish_low_cmd against stand-in message objects (no DDS, no robot, no network),
 with every Isaac slot's target encoded as its own index, then checks the motor for each named joint received
 that joint's target and no other. Also checks the gather direction used for reading state.
 
@@ -26,42 +27,101 @@ import deploy_real as dr
 
 
 class _Motor:
+    """
+    @brief Stand-in for one LowCmd motor_cmd entry.
+    """
+
     q = 0.0
     kp = 0.0
     kd = 0.0
 
 
 class _Cmd:
+    """
+    @brief Stand-in for a LowCmd_ message: 20 motors and a crc field.
+    """
+
     def __init__(self):
+        """
+        @brief Create the 20 stand-in motors.
+        """
         self.motor_cmd = [_Motor() for _ in range(20)]
         self.crc = 0
 
 
 class _Crc:
+    """
+    @brief Stand-in CRC helper.
+    """
+
     def Crc(self, cmd):
+        """
+        @brief Return a dummy CRC.
+
+        @param cmd Message (ignored).
+        @return 0.
+        """
         return 0
 
 
 class _Publisher:
+    """
+    @brief Stand-in publisher that sends nothing.
+    """
+
     def Write(self, cmd):
+        """
+        @brief Discard the message.
+
+        @param cmd Message (ignored).
+        """
         pass
 
 
 class _Buf:
+    """
+    @brief Stand-in LowCmdTarget with fixed targets and unit gains.
+    """
+
     def __init__(self, target):
+        """
+        @brief Hold the given targets.
+
+        @param target Targets in Isaac order.
+        """
         self._target = target
 
     def get(self):
+        """
+        @brief The targets.
+
+        @return A copy of the targets.
+        """
         return list(self._target)
 
     def get_kp(self):
+        """
+        @brief Stiffness.
+
+        @return 1.0.
+        """
         return 1.0
 
     def get_kd(self):
+        """
+        @brief Damping.
+
+        @return 1.0.
+        """
         return 1.0
 
 
 def main() -> int:
+    """
+    @brief Check the write and read joint mappings of a deploy profile and print the result.
+
+    @return 0 when all 12 joints map correctly, 1 otherwise.
+    """
     parser = argparse.ArgumentParser(description="Verify joint index maps end to end (no hardware).")
     parser.add_argument("--config", type=str, default="src/deploy/profiles/go2_locomotion.yaml")
     args = parser.parse_args()

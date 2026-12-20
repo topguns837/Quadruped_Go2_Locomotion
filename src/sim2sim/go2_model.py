@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Builds the MuJoCo Go2 + static OpenManipulator-X model used for sim2sim.
+"""
+@brief Builds the MuJoCo Go2 + static OpenManipulator-X model used for sim2sim.
 
+@details
 Starts from MuJoCo Menagerie's `unitree_go2/go2.xml` (fetched by `src/sim2sim/fetch_go2_model.sh`) and edits it with
 `mujoco.MjSpec` instead of a copied XML file, so the upstream model stays untouched and the edits are in one place:
 
@@ -84,7 +86,14 @@ TIMESTEP = 0.005  # sim.dt in env_cfg.py
 def build_model(
     menagerie_xml: str = MENAGERIE_GO2_XML, floor_solref: tuple[float, float] | None = None
 ) -> tuple[mujoco.MjModel, mujoco.MjSpec]:
-    """floor_solref=(timeconst, dampratio) softens the floor contact (MuJoCo default 0.02, 1.0); None = default."""
+    """
+    @brief Build the MuJoCo Go2 used by sim2sim: the Menagerie model plus a floor, light and Isaac-matched timestep.
+
+    @param menagerie_xml Menagerie go2.xml fetched by fetch_go2_model.sh.
+    @param floor_solref (timeconst, dampratio) to soften the floor contact; None keeps MuJoCo's default.
+    @return (compiled model, the spec it was compiled from).
+    @throws FileNotFoundError menagerie_xml is missing; run src/sim2sim/fetch_go2_model.sh.
+    """
     if not os.path.isfile(menagerie_xml):
         raise FileNotFoundError(f"{menagerie_xml} not found. Run src/sim2sim/fetch_go2_model.sh first.")
     spec = mujoco.MjSpec.from_file(menagerie_xml)

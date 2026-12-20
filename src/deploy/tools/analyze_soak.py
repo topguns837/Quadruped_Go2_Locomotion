@@ -3,17 +3,18 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Analyse one instrumented soak run: per-phase tables, checks against pass rules, report and plots.
+"""
+@brief Analyse one instrumented soak run: per-phase tables, checks against pass rules, report and plots.
 
-Layout it reads (all optional except the desktop folder; whatever is missing is reported as n/a):
+@details Layout it reads (all optional except the desktop folder; whatever is missing is reported as n/a):
     <run>/desktop/            meta.json summary.json metrics_1hz.csv rx_state.csv tx_cmd.csv loop.csv events.log
     <run>/jetson/relay/       meta.json summary.json metrics_1hz.csv rx_cmd.csv tx_state.csv publish_gaps.csv events.log
     <run>/jetson/fake_robot/  meta.json summary.json metrics_1hz.csv lowcmd_gaps.csv lowcmd_intervals.f32 events.log
     <run>/icmp_ping.log       `ping -D` output, one line per reply
 
-Writes <run>/report.md, <run>/report.json and (if matplotlib is installed) <run>/plots/*.png.
+Writes `<run>/report.md`, `<run>/report.json` and (if matplotlib is installed) `<run>/plots/*.png`.
 
-Usage:  python src/deploy/tools/analyze_soak.py logs/relay_runs/<RUN_ID>
+Usage:  python src/deploy/tools/analyze_soak.py `logs/relay_runs/<RUN_ID>`
 
 Needs numpy. Phase membership is taken from the `phase` column each component stamps on its own rows, so no
 cross-machine clock alignment is needed for the tables.
@@ -53,6 +54,12 @@ SKIP_PHASES = ("setup",)
 
 
 def read_json(path: str):
+    """
+    @brief Load a JSON file.
+
+    @param path File to read.
+    @return The value, or None when missing or invalid.
+    """
     try:
         with open(path) as f:
             return json.load(f)
@@ -61,7 +68,12 @@ def read_json(path: str):
 
 
 def read_csv(path: str):
-    """{column: numpy array}; columns that are entirely numeric become float arrays, the rest object arrays."""
+    """
+    @brief {column: numpy array}; columns that are entirely numeric become float arrays, the rest object arrays.
+
+    @param path CSV file.
+    @return The columns, or None when the file is missing or empty.
+    """
     if not os.path.exists(path):
         return None
     with open(path, newline="") as f:
@@ -86,11 +98,22 @@ def read_csv(path: str):
 
 
 def read_f32(path: str):
+    """
+    @brief Load a raw float32 file (lowcmd_intervals.f32).
+
+    @param path File to read.
+    @return Float64 array, or None when missing.
+    """
     return np.fromfile(path, dtype=np.float32).astype(float) if os.path.exists(path) else None
 
 
 def parse_icmp(path: str):
-    """(t_wall array, rtt_ms array, seq array) from `ping -D` lines, in file order."""
+    """
+    @brief (t_wall array, rtt_ms array, seq array) from `ping -D` lines, in file order.
+
+    @param path ping -D log.
+    @return {t, rtt, seq} arrays, or None when missing or empty.
+    """
     if not os.path.exists(path):
         return None
     t, rtt, seq = [], [], []
@@ -106,7 +129,16 @@ def parse_icmp(path: str):
 
 
 class Run:
+    """
+    @brief Every log of one soak run, loaded from its desktop, jetson/relay and jetson/fake_robot folders.
+    """
+
     def __init__(self, root: str):
+        """
+        @brief Load every file that exists; missing ones are None.
+
+        @param root Run folder.
+        """
         self.root = root
         d, rj, fr = (os.path.join(root, "desktop"), os.path.join(root, "jetson", "relay"),
                      os.path.join(root, "jetson", "fake_robot"))
@@ -132,12 +164,26 @@ class Run:
 
 
 def pct(a, p):
+    """
+    @brief Percentile ignoring NaN.
+
+    @param a Values.
+    @param p Percentile, 0 to 100.
+    @return The percentile, or NaN when no value is left.
+    """
     a = np.asarray(a, dtype=float)
     a = a[~np.isnan(a)]
     return float(np.percentile(a, p)) if a.size else math.nan
 
 
 def stats(a, thresholds=(30, 50, 100, 150)):
+    """
+    @brief Summary statistics ignoring NaN.
+
+    @param a Values.
+    @param thresholds Values whose exceedances are counted.
+    @return {n, mean, p50, p95, p99, max, `n_over_<t>...}`, or {n: 0}.
+    """
     a = np.asarray(a, dtype=float)
     a = a[~np.isnan(a)]
     if a.size == 0:
@@ -150,6 +196,12 @@ def stats(a, thresholds=(30, 50, 100, 150)):
 
 
 def phase_order(*cols):
+    """
+    @brief Phase names in first-seen order across several columns.
+
+    @param cols Phase columns; None entries are skipped.
+    @return Unique phase names.
+    """
     seen = []
     for c in cols:
         if c is None:
@@ -161,6 +213,13 @@ def phase_order(*cols):
 
 
 def fmt(x, nd=1):
+    """
+    @brief Format a number for the report; None and NaN become n/a.
+
+    @param x Value.
+    @param nd Decimals for floats.
+    @return The text.
+    """
     if x is None or (isinstance(x, float) and math.isnan(x)):
         return "n/a"
     if isinstance(x, (int, np.integer)):
@@ -172,6 +231,13 @@ def fmt(x, nd=1):
 
 
 def per_phase(run: Run, silence_ms: float):
+    """
+    @brief Per-phase link, command, loop and host statistics.
+
+    @param run Loaded run folder.
+    @param silence_ms Relay damp limit: command silence in ms.
+    @return {phase: row dict}.
+    """
     rx, tx, rr, rt, loop = run.d_rx, run.d_tx, run.r_rx, run.r_tx, run.d_loop
     # Rows after the policy loop stopped sending are shutdown artefacts (echo age grows); rows before the loop started
     # are the model-loading period, during which nobody reads the socket. Both are excluded from the link statistics.
@@ -238,7 +304,12 @@ def per_phase(run: Run, silence_ms: float):
 
 
 def attribute_fake_robot_phases(run: Run):
-    """Phase of each fake-robot metrics second, by wall clock against the relay's per-second phase (same machine)."""
+    """
+    @brief Phase of each fake-robot metrics second, by wall clock against the relay's per-second phase (same machine).
+
+    @param run Loaded run folder.
+    @return Phase name per fake-robot metrics row (? when no relay row is within 2 s), or None.
+    """
     if run.f_met is None or run.r_met is None:
         return None
     rt, rp = run.r_met["t_wall"], run.r_met["phase"]
@@ -250,6 +321,12 @@ def attribute_fake_robot_phases(run: Run):
 
 
 def publisher_by_phase(run: Run):
+    """
+    @brief Fake-robot LowCmd interval statistics per phase.
+
+    @param run Loaded run folder.
+    @return {phase: {seconds, int_p99_max_ms, int_max_ms, int_n4, int_n10, int_n20}}; empty without the logs.
+    """
     ph = attribute_fake_robot_phases(run)
     if ph is None:
         return {}
@@ -263,6 +340,12 @@ def publisher_by_phase(run: Run):
 
 
 def icmp_by_phase(run: Run):
+    """
+    @brief ICMP ping loss and RTT per phase, by wall time.
+
+    @param run Loaded run folder.
+    @return {phase: {n, lost_pct, RTT stats}}, or None without the logs.
+    """
     if run.icmp is None or run.d_rx is None:
         return None
     t, rtt, seq = run.icmp["t"], run.icmp["rtt"], run.icmp["seq"]
@@ -287,10 +370,28 @@ def icmp_by_phase(run: Run):
 
 
 def check(name, ok, detail):
+    """
+    @brief One verdict row.
+
+    @param name Check name.
+    @param ok True passes, False fails, anything else is INFO.
+    @param detail Explanation.
+    @return {check, result, detail}.
+    """
     return {"check": name, "result": "PASS" if ok is True else ("FAIL" if ok is False else "INFO"), "detail": detail}
 
 
 def evaluate(run: Run, table: dict, pub: dict, silence_ms: float, schedule):
+    """
+    @brief Check the run against RULES: outcome, damp events, loss, gaps and timing per phase.
+
+    @param run Loaded run folder.
+    @param table Per-phase table from per_phase.
+    @param pub Fake-robot publisher statistics from publisher_by_phase.
+    @param silence_ms Relay damp limit: command silence in ms.
+    @param schedule Impairment schedule from the desktop meta.json, or None.
+    @return Verdict rows from check.
+    """
     R, out = RULES, []
     inj = {}
     if schedule:
@@ -384,6 +485,17 @@ def evaluate(run: Run, table: dict, pub: dict, silence_ms: float, schedule):
 
 
 def write_report(run: Run, table, pub, icmp, checks, silence_ms, path):
+    """
+    @brief Write the Markdown report: run facts, verdicts and per-phase tables.
+
+    @param run Loaded run folder.
+    @param table Per-phase table from per_phase.
+    @param pub Fake-robot publisher statistics from publisher_by_phase.
+    @param icmp ICMP statistics from icmp_by_phase.
+    @param checks Verdict rows from evaluate.
+    @param silence_ms Relay damp limit: command silence in ms.
+    @param path report.md to write.
+    """
     L = []
     L.append(f"# Soak report: {os.path.basename(os.path.abspath(run.root))}\n")
     ds = run.d_sum or {}
@@ -445,6 +557,15 @@ def write_report(run: Run, table, pub, icmp, checks, silence_ms, path):
 
 
 def make_plots(run: Run, outdir: str, silence_ms: float, phases_wall):
+    """
+    @brief Draw the RTT, gap and timing plots, phases shaded; skipped without matplotlib.
+
+    @param run Loaded run folder.
+    @param outdir Folder for the PNGs.
+    @param silence_ms Relay damp limit: command silence in ms.
+    @param phases_wall {phase: (start, end)} wall times, for shading.
+    @return Paths of the written PNGs.
+    """
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -455,6 +576,13 @@ def make_plots(run: Run, outdir: str, silence_ms: float, phases_wall):
     made = []
 
     def shade(ax, t0, table_t):
+        """
+        @brief Shade and label each phase on an axis.
+
+        @param ax Matplotlib axis.
+        @param t0 Wall time of x = 0.
+        @param table_t {phase: (start, end)} wall times.
+        """
         for name, (a, b) in table_t.items():
             ax.axvspan(a - t0, b - t0, alpha=0.08 if name in CLEAN_PHASES else 0.18, color="tab:red" if name not in CLEAN_PHASES and name != "recovery" else "tab:green")
             ax.text((a + b) / 2 - t0, ax.get_ylim()[1] * 0.97, name, ha="center", va="top", fontsize=7, rotation=90)
@@ -533,6 +661,12 @@ def make_plots(run: Run, outdir: str, silence_ms: float, phases_wall):
 
 
 def phase_wall_ranges(run: Run):
+    """
+    @brief Wall-time span of each phase, from the desktop's received-state log.
+
+    @param run Loaded run folder.
+    @return {phase: (start, end)}.
+    """
     rx = run.d_rx
     out = {}
     if rx is None:
@@ -546,6 +680,15 @@ def phase_wall_ranges(run: Run):
 
 
 def analyse(root: str, silence_ms: float | None = None, plots: bool = True) -> dict:
+    """
+    @brief Analyse a run folder and write report.json, report.md and the plots.
+
+    @param root Run folder.
+    @param silence_ms Relay damp limit (ms); None reads it from the relay's meta.json.
+    @param plots Draw the plots.
+    @return {run, silence_ms, phases, publisher_by_phase, icmp_by_phase, checks, plots}.
+    @throws SystemExit The desktop folder has no logs.
+    """
     run = Run(root)
     if run.d_meta is None and run.d_rx is None:
         raise SystemExit(f"{root}/desktop has no logs (meta.json / rx_state.csv missing)")
@@ -566,6 +709,11 @@ def analyse(root: str, silence_ms: float | None = None, plots: bool = True) -> d
 
 
 def main() -> int:
+    """
+    @brief CLI entry point: analyse a run and print the report.
+
+    @return 1 when a check failed, else 0.
+    """
     ap = argparse.ArgumentParser(description="Analyse an instrumented soak run folder.")
     ap.add_argument("run_dir")
     ap.add_argument("--silence_ms", type=float, default=None, help="Relay damp limit (default: read from the relay's meta.json).")

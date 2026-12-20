@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Synthetic Go2 DDS publisher for testing deploy_real.py without a physical robot.
+"""
+@brief Synthetic Go2 DDS publisher for testing deploy_real.py without a physical robot.
 
-Publishes plausible `LowState_`/`SportModeState_` messages on the loopback interface (or any interface you
+@details Publishes plausible `LowState_`/`SportModeState_` messages on the loopback interface (or any interface you
 point it at) so deploy_real.py's subscribers actually receive real DDS traffic -- not zeroed stand-in state
 like --dry_run uses -- exercising the real message-parsing/observation-assembly/inference/publish path
 end-to-end. Also subscribes to `rt/lowcmd` and logs what it receives, so you can see deploy_real.py's
@@ -46,6 +47,11 @@ from unitree_sdk2py.utils.thread import RecurrentThread
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Publish synthetic Go2 DDS state for testing deploy_real.py.")
     parser.add_argument("--network_interface", type=str, default="lo")
     parser.add_argument(
@@ -97,9 +103,17 @@ METRIC_COLUMNS = [
 
 
 class Monitor:
-    """What the fake robot measures about the LowCmd stream it receives, in memory; written out once a second."""
+    """
+    @brief What the fake robot measures about the LowCmd stream it receives, in memory; written out once a second.
+    """
 
     def __init__(self, args, log):
+        """
+        @brief Set up the LowCmd interval histograms and validity counters.
+
+        @param args Parsed command line.
+        @param log RunLog the measurements are written to.
+        """
         self.log = log
         self.crc = CRC()
         self.crc_every = args.crc_check_every
@@ -125,6 +139,11 @@ class Monitor:
         self.cpu = rlg.ProcCpu()
 
     def on_cmd(self, msg) -> None:
+        """
+        @brief Record one received LowCmd: arrival gap, header/mode/CRC validity and kp range.
+
+        @param msg LowCmd_ message.
+        """
         now = time.perf_counter_ns()
         gap_ms = (now - self._last_ns) / 1e6 if self._last_ns else None
         self._last_ns = now
@@ -158,6 +177,9 @@ class Monitor:
                 self.tot_checks[k] += v
 
     def on_publish(self) -> None:
+        """
+        @brief Record the interval between two LowState publishes.
+        """
         now = time.perf_counter_ns()
         if self._pub_last_ns:
             gap_ms = (now - self._pub_last_ns) / 1e6
@@ -167,6 +189,9 @@ class Monitor:
         self._pub_last_ns = now
 
     def emit(self) -> None:
+        """
+        @brief Write the current window's statistics as one CSV row and start a new window.
+        """
         with self.lock:
             win, self.win = self.win, rlg.Histogram(thresholds=GAP_THRESHOLDS)
             pw, self.pub_win = self.pub_win, rlg.Histogram(thresholds=GAP_THRESHOLDS)
@@ -185,6 +210,9 @@ class Monitor:
         )
 
     def dump_raw(self) -> None:
+        """
+        @brief Write every LowCmd interval so far to lowcmd_intervals.f32 (atomically).
+        """
         if self.log.enabled:
             with self.lock:
                 data = array.array("f", self.raw)
@@ -194,6 +222,11 @@ class Monitor:
                        os.path.join(self.log.dir, "lowcmd_intervals.f32"))
 
     def summary(self) -> dict:
+        """
+        @brief Totals for the whole run.
+
+        @return {lowcmd_total, span_s, rate_hz, interval histograms, max_kp_seen, ...} for summary.json.
+        """
         with self.lock:
             span = (self.last_t - self.first_t) if (self.first_t and self.last_t) else 0.0
             return {
@@ -207,6 +240,9 @@ class Monitor:
 
 
 def main():
+    """
+    @brief Publish synthetic LowState at 500 Hz and measure the LowCmd stream until stopped.
+    """
     args = parse_args()
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -235,6 +271,11 @@ def main():
     received_lowcmd_count = 0
 
     def _on_low_cmd(msg: LowCmd_):
+        """
+        @brief rt/lowcmd callback: measure the command and keep its targets and gains.
+
+        @param msg LowCmd_ message.
+        """
         nonlocal received_lowcmd_count
         received_lowcmd_count += 1
         try:
@@ -253,6 +294,9 @@ def main():
     low_cmd_sub.Init(_on_low_cmd, 10)
 
     def _publish_state():
+        """
+        @brief Publish one LowState; with --responsive the joints move toward the commanded targets.
+        """
         monitor.on_publish()
         low_state = unitree_go_msg_dds__LowState_()
         for i in range(12):
@@ -295,6 +339,12 @@ def main():
     stop = threading.Event()
 
     def _request_stop(signum, _frame):
+        """
+        @brief SIGINT/SIGTERM handler: ask the main loop to stop.
+
+        @param signum Signal number.
+        @param _frame Current stack frame (unused).
+        """
         print(f"\n[FAKE_ROBOT] Signal {signum}: stopping.")
         stop.set()
 

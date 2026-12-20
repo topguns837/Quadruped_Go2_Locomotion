@@ -3,10 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Real-hardware deployment: runs an exported Go2 policy on a physical Unitree Go2 over the SDK (DDS),
-reusing this repo's existing manual-command slider and live-dashboard tooling unchanged.
+"""
+@brief Real-hardware deployment: runs an exported Go2 policy on a physical Unitree Go2 over the SDK (DDS), reusing this
+repo's existing manual-command slider and live-dashboard tooling unchanged.
 
-Interpreter: run this with Isaac Sim's bundled Python directly (NOT `isaaclab -p`, which launches the full
+@details Interpreter: run this with Isaac Sim's bundled Python directly (NOT `isaaclab -p`, which launches the full
 Kit app -- unnecessary here, this script never touches pxr/Omniverse/SimulationApp):
     /workspace/isaaclab/_isaac_sim/python.sh src/deploy/deploy_real.py --network_interface enp3s0 --dry_run
 
@@ -95,6 +96,10 @@ _MOTOR_MODE_PMSM = 0x01  # LowCmd.motor_cmd[i].mode -- required on every motor, 
 
 @dataclass
 class DeployConfig:
+    """
+    @brief Everything one deploy run needs from the deploy profile: policy, gains, timing, joint orders and pose.
+    """
+
     policy_path: str
     control_dt: float
     network_interface: str | None
@@ -113,6 +118,9 @@ class DeployConfig:
     joint_vel_filter_hz: float | None = None  # EMA low-pass on the joint_vel obs; None = off (current policy)
 
     def __post_init__(self) -> None:
+        """
+        @brief Default hold_kp to kp when the profile sets no separate startup stiffness.
+        """
         if self.hold_kp is None:
             self.hold_kp = self.kp
 
@@ -123,8 +131,15 @@ _N_JOINTS = 12
 
 
 def _validate_raw_config(raw, path: str, need_policy_path: bool) -> None:
-    """Fail at startup, with a message that names the file and the problem, instead of deep inside the control loop
-    (an 11-joint order used to surface as a matrix-shape error, an empty file as a bare TypeError)."""
+    """
+    @brief Fail at startup, with a message that names the file and the problem, instead of deep inside the control loop
+    (an 11-joint order used to surface as a matrix-shape error, an empty file as a bare TypeError).
+
+    @param raw Parsed YAML of the profile.
+    @param path Profile path, used in error messages.
+    @param need_policy_path Whether the file must name policy_path (False when the CLI gives one).
+    @throws ValueError The file is not a mapping, misses keys, or has an invalid value.
+    """
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: a deploy profile must be a YAML mapping (key: value pairs), got "
                          f"{type(raw).__name__ if raw is not None else 'an empty file'}")
@@ -154,6 +169,18 @@ def _validate_raw_config(raw, path: str, need_policy_path: bool) -> None:
 def load_config(path: str, cli_network_interface: str | None, cli_link_lost_after: float | None = None,
                 cli_hold_kp: float | None = None, cli_policy_path: str | None = None,
                 cli_history_length: int | None = None) -> DeployConfig:
+    """
+    @brief Read and validate a deploy profile; CLI values override the file.
+
+    @param path Deploy profile YAML.
+    @param cli_network_interface --network_interface; None uses the file's value.
+    @param cli_link_lost_after --link_lost_after in seconds; None uses the file's value or the default.
+    @param cli_hold_kp --hold_kp; None uses the file's value or kp.
+    @param cli_policy_path --policy_path; None uses the file's value.
+    @param cli_history_length --history_length; None uses the file's value or 1.
+    @return The resolved DeployConfig.
+    @throws ValueError The profile is invalid or no network interface is set.
+    """
     with open(path) as f:
         raw = yaml.safe_load(f)
     _validate_raw_config(raw, path, need_policy_path=cli_policy_path is None)
@@ -213,17 +240,23 @@ def load_config(path: str, cli_network_interface: str | None, cli_link_lost_afte
 
 
 def build_joint_index_maps(cfg: DeployConfig) -> tuple[list[int], list[int]]:
-    """Returns (sdk_to_isaac, isaac_to_sdk), both indexed by ISAAC slot i, both giving the SDK motor index of the
+    """
+    @brief Returns (sdk_to_isaac, isaac_to_sdk), both indexed by ISAAC slot i, both giving the SDK motor index of the
     joint sitting in Isaac slot i: sdk_to_isaac[i] is the motor whose reading goes into Isaac slot i (gather),
-    isaac_to_sdk[i] is the motor that Isaac slot i's command is written to (scatter). They are numerically the
-    same list -- "which motor is this joint" does not depend on direction -- and are built from matching joint
-    *names*, never by assuming a numeric relationship between the two orders.
+    isaac_to_sdk[i] is the motor that Isaac slot i's command is written to (scatter). They are numerically the same list
+    -- "which motor is this joint" does not depend on direction -- and are built from matching joint *names*, never by
+    assuming a numeric relationship between the two orders.
 
-    HISTORY (real bug, found on hardware day 1): isaac_to_sdk used to be built as the mathematical INVERSE
+    @details HISTORY (real bug, found on hardware day 1): isaac_to_sdk used to be built as the mathematical INVERSE
     permutation (indexed by SDK slot, giving an Isaac index) while publish_low_cmd iterated it as if indexed
     by Isaac slot. Both lists were valid permutations, so a permutation check passed, but 8 of 12 joints were
     sent the WRONG joint's target (e.g. the FL_hip motor received RL_thigh's ~57 deg target). The explicit
-    cross-check at the bottom now fails loudly if the lists ever stop naming the right motor."""
+    cross-check at the bottom now fails loudly if the lists ever stop naming the right motor.
+
+    @param cfg Deploy config with isaac_joint_order and sdk_joint_order.
+    @return (sdk_to_isaac, isaac_to_sdk), each indexed by Isaac slot and giving an SDK motor index.
+    @throws ValueError The two orders do not name the same joints, or the cross-check fails.
+    """
     if set(cfg.isaac_joint_order) != set(cfg.sdk_joint_order):
         raise ValueError(
             "isaac_joint_order and sdk_joint_order in the config don't contain the same joint names -- "
@@ -251,7 +284,16 @@ def build_joint_index_maps(cfg: DeployConfig) -> tuple[list[int], list[int]]:
 
 
 class LatestRobotState:
+    """
+    @brief Thread-safe latest robot state from the LowState and SportModeState callbacks, plus link-gap stats.
+    """
+
     def __init__(self, num_joints: int):
+        """
+        @brief Start with zeroed joints, an upright orientation and no message received.
+
+        @param num_joints Number of motors (12).
+        """
         self._lock = threading.Lock()
         self.joint_pos = [0.0] * num_joints  # SDK order
         self.joint_vel = [0.0] * num_joints  # SDK order
@@ -280,15 +322,22 @@ class LatestRobotState:
         self._gaps_capped = False
 
     def age_s(self) -> float:
-        """Seconds since the last LowState message (inf if none yet). Used by the link-loss guard."""
+        """
+        @brief Seconds since the last LowState message (inf if none yet). Used by the link-loss guard.
+
+        @return Age in seconds, or inf before the first message.
+        """
         if self.last_update is None:
             return float("inf")
         return time.monotonic() - self.last_update
 
     def gap_stats(self) -> dict:
-        """Summary of LowState inter-arrival gaps seen so far (seconds): sample count, max, and 95th
-        percentile, plus whether the sample buffer was capped. For judging WiFi link health against the
-        link-loss threshold."""
+        """
+        @brief Summary of LowState inter-arrival gaps seen so far (seconds): sample count, max, and 95th percentile,
+        plus whether the sample buffer was capped. For judging WiFi link health against the link-loss threshold.
+
+        @return {count, max_s, p95_s, capped}.
+        """
         with self._lock:
             gaps = sorted(self._gaps_s)
             capped = self._gaps_capped
@@ -299,6 +348,11 @@ class LatestRobotState:
         return {"count": len(gaps), "max_s": max_s, "p95_s": p95, "capped": capped}
 
     def update_from_low_state(self, msg) -> None:
+        """
+        @brief Store a LowState message (joints, torques, IMU, feet, remote) and record the inter-arrival gap.
+
+        @param msg unitree_go LowState_ message.
+        """
         with self._lock:
             now = time.monotonic()
             if self.last_update is not None:
@@ -324,11 +378,20 @@ class LatestRobotState:
             self.ready = True
 
     def update_from_sportmode_state(self, msg) -> None:
+        """
+        @brief Store the velocity estimate of a SportModeState message.
+
+        @param msg unitree_go SportModeState_ message.
+        """
         with self._lock:
             self.sportmode_velocity = tuple(msg.velocity)
 
     def snapshot(self) -> LatestRobotState:
-        """Returns a shallow copy safe to read from without holding the lock for the whole control tick."""
+        """
+        @brief Returns a shallow copy safe to read from without holding the lock for the whole control tick.
+
+        @return A new LatestRobotState holding copies of the current values.
+        """
         with self._lock:
             snap = LatestRobotState(len(self.joint_pos))
             snap.joint_pos = list(self.joint_pos)
@@ -345,8 +408,14 @@ class LatestRobotState:
 
 
 def quat_rotate_inverse_wxyz(quat_wxyz: tuple[float, float, float, float], vec: tuple[float, float, float]):
-    """Rotates `vec` (world frame) into the body frame described by `quat_wxyz` (w, x, y, z), matching
-    Isaac Lab's math_utils.quat_rotate_inverse convention (same one projected_gravity's obs term uses)."""
+    """
+    @brief Rotates `vec` (world frame) into the body frame described by `quat_wxyz` (w, x, y, z), matching Isaac Lab's
+    math_utils.quat_rotate_inverse convention (same one projected_gravity's obs term uses).
+
+    @param quat_wxyz Body orientation (w, x, y, z), unit norm.
+    @param vec World-frame vector.
+    @return The vector in the body frame, as a 3-tuple.
+    """
     w, x, y, z = quat_wxyz
     vx, vy, vz = vec
     # v' = q^-1 * v * q, expanded closed-form (standard quaternion-vector rotation, inverse via conjugate
@@ -370,8 +439,13 @@ def quat_rotate_inverse_wxyz(quat_wxyz: tuple[float, float, float, float], vec: 
 
 
 def quat_to_pitch_lean(quat_wxyz: tuple[float, float, float, float]) -> tuple[float, float]:
-    """Extracts (lean/roll, pitch) from a body quaternion -- same XYZ-Euler convention this repo's
-    mdp/commands.py uses (math_utils.euler_xyz_from_quat returns (lean, pitch, yaw))."""
+    """
+    @brief Extracts (lean/roll, pitch) from a body quaternion -- same XYZ-Euler convention this repo's mdp/commands.py
+    uses (math_utils.euler_xyz_from_quat returns (lean, pitch, yaw)).
+
+    @param quat_wxyz Body orientation (w, x, y, z).
+    @return (lean, pitch) in radians, in that order.
+    """
     w, x, y, z = quat_wxyz
     # roll (x-axis rotation)
     sinr_cosp = 2.0 * (w * x + y * z)
@@ -399,43 +473,78 @@ HEIGHT_COMMAND_RANGE_M = (0.28, 0.38)
 
 
 class ManualCommandBuffer:
-    """Latest manual command. get() stays the 5 velocity/pitch/lean values (what 47-dim policies take); the
-    commanded stance height is kept separately and appended per layout by command_for_layout()."""
+    """
+    @brief Latest manual command. get() stays the 5 velocity/pitch/lean values (what 47-dim policies take); the
+    commanded stance height is kept separately and appended per layout by command_for_layout().
+    """
 
     def __init__(self):
+        """
+        @brief Start at a zero command and the default stance height.
+        """
         self._lock = threading.Lock()
         self._values = [0.0, 0.0, 0.0, 0.0, 0.0]  # lin_x, lin_y, ang_z, pitch, lean
         self._height = DEFAULT_HEIGHT_M
 
     def set(self, values: list[float], height: float | None = None) -> None:
+        """
+        @brief Replace the command, and the height when one is given.
+
+        @param values [lin_x, lin_y, ang_z, pitch, lean].
+        @param height Commanded stance height (m); None keeps the previous height.
+        """
         with self._lock:
             self._values = list(values)
             if height is not None:  # an old slider (no height key) leaves the last height alone
                 self._height = float(height)
 
     def get(self) -> list[float]:
+        """
+        @brief The current five command values.
+
+        @return [lin_x, lin_y, ang_z, pitch, lean].
+        """
         with self._lock:
             return list(self._values)
 
     def get_height(self) -> float:
+        """
+        @brief The current commanded stance height.
+
+        @return Height in m.
+        """
         with self._lock:
             return self._height
 
 
 def parse_command_json(data: dict) -> tuple[list[float], float | None]:
-    """The slider's JSON -> ([lin_x, lin_y, ang_z, pitch, lean], height or None). `height` is optional so a slider
-    written before the height command existed still works; the other five keys are required (KeyError)."""
+    """
+    @brief The slider's JSON -> ([lin_x, lin_y, ang_z, pitch, lean], height or None). `height` is optional so a slider
+    written before the height command existed still works; the other five keys are required (KeyError).
+
+    @param data Decoded JSON written by the slider.
+    @return ([lin_x, lin_y, ang_z, pitch, lean], height or None).
+    @throws KeyError One of the five required keys is missing.
+    """
     values = [data["lin_vel_x"], data["lin_vel_y"], data["ang_vel_z"], data["pitch"], data["lean"]]
     height = data.get("height")
     return values, (None if height is None else float(height))
 
 
 def command_for_layout(cmd: list[float], layout: dict, height: float = DEFAULT_HEIGHT_M) -> list[float]:
-    """The command floats a policy with this layout expects (``layout['cmd_width']`` of them).
+    """
+    @brief The command floats a policy with this layout expects (``layout['cmd_width']`` of them).
 
+    @details
     ``cmd`` is 5 values (lin_x, lin_y, ang_z, pitch, lean) or 6 (with its own height). A 5-wide layout gets the first
     five. A 6-wide layout gets the commanded height appended -- ``cmd[5]`` if given, else ``height`` -- clamped to
     HEIGHT_COMMAND_RANGE_M.
+
+    @param cmd 5 or 6 command values.
+    @param layout Observation layout from policy_obs_layout.
+    @param height Stance height used when cmd has no 6th value (m).
+    @return layout['cmd_width'] command values.
+    @throws ValueError cmd does not have 5 or 6 values.
     """
     if len(cmd) not in (5, 6):
         raise ValueError(f"command must have 5 or 6 values, got {len(cmd)}")
@@ -448,8 +557,14 @@ def command_for_layout(cmd: list[float], layout: dict, height: float = DEFAULT_H
 
 
 def _manual_command_file_poll_loop(buf: ManualCommandBuffer, path: str, poll_interval: float = 0.1):
-    """Verbatim port of src/play/play.py's _manual_command_file_poll_loop, minus the CommandManager
-    dependency -- see that function's docstring for the tolerated-errors rationale (identical here)."""
+    """
+    @brief Verbatim port of src/play/play.py's _manual_command_file_poll_loop, minus the CommandManager dependency --
+    see that function's docstring for the tolerated-errors rationale (identical here).
+
+    @param buf Command buffer the parsed values are written to.
+    @param path JSON file the slider writes.
+    @param poll_interval Seconds between polls.
+    """
     last_mtime = None
     while True:
         try:
@@ -466,9 +581,14 @@ def _manual_command_file_poll_loop(buf: ManualCommandBuffer, path: str, poll_int
 
 
 def launch_slider(command_file: str) -> subprocess.Popen:
-    """Verbatim port of play.py's slider subprocess launch (see that file for the PYTHONPATH/
-    LD_LIBRARY_PATH-stripping rationale -- identical here since this script also runs under Isaac Sim's
-    bundled Python, which would otherwise leak its own 3.11 env into the system python3 child)."""
+    """
+    @brief Verbatim port of play.py's slider subprocess launch (see that file for the PYTHONPATH/
+    LD_LIBRARY_PATH-stripping rationale -- identical here since this script also runs under Isaac Sim's bundled Python,
+    which would otherwise leak its own 3.11 env into the system python3 child).
+
+    @param command_file JSON file the slider writes its values to.
+    @return The slider process; it is terminated at exit.
+    """
     common_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common")
     slider_script = os.path.join(common_dir, "manual_command_slider.py")
     slider_env = os.environ.copy()
@@ -501,9 +621,17 @@ def release_motion_control(
     stand_down: bool = False,
     before_release=None,
 ) -> None:
-    """`before_release`, if given, is called exactly once, right before the first StandDown/ReleaseMode --
-    i.e. only when an onboard mode is actually active. Used for the operator checklist prompt, so a re-run
-    against an already-released robot isn't asked to re-confirm something that isn't about to happen."""
+    """
+    @brief `before_release`, if given, is called exactly once, right before the first StandDown/ReleaseMode -- i.e. only
+    when an onboard mode is actually active. Used for the operator checklist prompt, so a re-run against an
+    already-released robot isn't asked to re-confirm something that isn't about to happen.
+
+    @param timeout_s SDK client timeout in seconds.
+    @param retry_sleep_s Seconds between release attempts.
+    @param max_attempts Release attempts before giving up.
+    @param stand_down Send StandDown before releasing, so the robot lies down first.
+    @param before_release Callback run once before the first release; None for none.
+    """
     sc = None
     if stand_down:
         sc = SportClient()
@@ -554,11 +682,15 @@ def release_motion_control(
 
 
 def init_low_cmd(cfg: DeployConfig) -> LowCmd_:
-    """kd is fixed here and never changes (0.5 is already a gentle damping-oriented gain, not the mechanism
-    of concern). kp is set here only as the "full" value used for the one-off exit damping command (which
-    immediately overrides it to 0 anyway) -- during normal operation, kp is NOT read from here at all:
-    publish_low_cmd() overwrites it every tick from LowCmdTarget's own dynamic kp (see ramp_to_default_pose
-    and LowCmdTarget's kp ramp-up docstring)."""
+    """
+    @brief kd is fixed here and never changes (0.5 is already a gentle damping-oriented gain, not the mechanism of
+    concern). kp is set here only as the "full" value used for the one-off exit damping command (which immediately
+    overrides it to 0 anyway) -- during normal operation, kp is NOT read from here at all: publish_low_cmd() overwrites
+    it every tick from LowCmdTarget's own dynamic kp (see ramp_to_default_pose and LowCmdTarget's kp ramp-up docstring).
+
+    @param cfg Deploy config (kp, kd).
+    @return A LowCmd_ in low-level mode with every motor in PMSM mode.
+    """
     low_cmd = unitree_go_msg_dds__LowCmd_()
     low_cmd.head[0] = _LOWCMD_HEAD[0]
     low_cmd.head[1] = _LOWCMD_HEAD[1]
@@ -587,55 +719,102 @@ def init_low_cmd(cfg: DeployConfig) -> LowCmd_:
 
 
 class LowCmdTarget:
-    """Shared buffer between the 50 Hz policy-inference loop (writer, via `set`/`set_kp`) and the ~500 Hz
-    publish thread (reader, via `get`/`get_kp`) -- see the frequency-matching design in the module
-    docstring and unitree_sdk2py's own reference example, which uses the same split (a RecurrentThread
-    continuously re-publishing whatever the latest target is, decoupled from whatever computes it).
+    """
+    @brief Shared buffer between the 50 Hz policy-inference loop (writer, via `set`/`set_kp`) and the ~500 Hz publish
+    thread (reader, via `get`/`get_kp`) -- see the frequency-matching design in the module docstring and
+    unitree_sdk2py's own reference example, which uses the same split (a RecurrentThread continuously re-publishing
+    whatever the latest target is, decoupled from whatever computes it).
 
-    Holds both the per-tick-varying Isaac-ordered target joint positions AND a dynamic `kp` -- the latter
+    @details Holds both the per-tick-varying Isaac-ordered target joint positions AND a dynamic `kp` -- the latter
     added specifically so `kp` can ramp up from a gentle starting value alongside the position ramp
     (see ramp_to_default_pose), instead of snapping to full stiffness the instant the publish thread starts
     (which it used to: `kp` was fixed once in init_low_cmd and never touched again). `kd` is also dynamic,
     but is not ramped: it is switched between a few fixed phases only (zero-gain heartbeat right after
-    release, heavy damping while the robot is being hoisted, then the configured `cfg.kd`)."""
+    release, heavy damping while the robot is being hoisted, then the configured `cfg.kd`).
+    """
 
     def __init__(self, initial_target_isaac_order: list[float], initial_kp: float, initial_kd: float):
+        """
+        @brief Start with the given target and gains.
+
+        @param initial_target_isaac_order Joint position targets in Isaac joint order (rad).
+        @param initial_kp Initial stiffness.
+        @param initial_kd Initial damping.
+        """
         self._lock = threading.Lock()
         self._target = list(initial_target_isaac_order)
         self._kp = initial_kp
         self._kd = initial_kd
 
     def set(self, target_isaac_order: list[float]) -> None:
+        """
+        @brief Replace the joint targets.
+
+        @param target_isaac_order Joint position targets in Isaac joint order (rad).
+        """
         with self._lock:
             self._target = list(target_isaac_order)
 
     def set_kp(self, kp: float) -> None:
+        """
+        @brief Replace the stiffness sent with every command.
+
+        @param kp Stiffness.
+        """
         with self._lock:
             self._kp = kp
 
     def set_kd(self, kd: float) -> None:
+        """
+        @brief Replace the damping sent with every command.
+
+        @param kd Damping.
+        """
         with self._lock:
             self._kd = kd
 
     def get_kd(self) -> float:
+        """
+        @brief Current damping.
+
+        @return kd.
+        """
         with self._lock:
             return self._kd
 
     def get(self) -> list[float]:
+        """
+        @brief Current joint targets.
+
+        @return A copy of the targets in Isaac order (rad).
+        """
         with self._lock:
             return list(self._target)
 
     def get_kp(self) -> float:
+        """
+        @brief Current stiffness.
+
+        @return kp.
+        """
         with self._lock:
             return self._kp
 
 
 def publish_low_cmd(low_cmd, target_buf: LowCmdTarget, isaac_to_sdk: list[int], publisher, crc) -> None:
-    """The ~500 Hz RecurrentThread target: reads the latest computed target (position AND kp) and
-    republishes it, regardless of whether the 50 Hz policy loop has produced a new one since the last tick
-    -- this is what gives the robot's communication watchdog a steady heartbeat independent of inference
-    timing. kp is re-applied here every tick (not just once in init_low_cmd) specifically so the gradual
-    kp ramp-up in ramp_to_default_pose actually reaches the robot."""
+    """
+    @brief The ~500 Hz RecurrentThread target: reads the latest computed target (position AND kp) and republishes it,
+    regardless of whether the 50 Hz policy loop has produced a new one since the last tick -- this is what gives the
+    robot's communication watchdog a steady heartbeat independent of inference timing. kp is re-applied here every tick
+    (not just once in init_low_cmd) specifically so the gradual kp ramp-up in ramp_to_default_pose actually reaches the
+    robot.
+
+    @param low_cmd LowCmd_ message reused every tick.
+    @param target_buf Shared buffer with the latest targets and gains.
+    @param isaac_to_sdk Index map from Isaac slot to SDK motor.
+    @param publisher rt/lowcmd ChannelPublisher.
+    @param crc CRC helper that signs the message.
+    """
     target_isaac_order = target_buf.get()
     kp = target_buf.get_kp()
     kd = target_buf.get_kd()
@@ -659,11 +838,15 @@ def publish_low_cmd(low_cmd, target_buf: LowCmdTarget, isaac_to_sdk: list[int], 
 
 @contextlib.contextmanager
 def cbreak_terminal():
-    """Puts stdin into cbreak mode (single keypresses readable without waiting for Enter) for the duration
-    of the `with` block, restoring the original terminal settings afterward even on exception. Deliberately
-    `tty.setcbreak`, not `tty.setraw`: cbreak leaves ISIG enabled, so Ctrl+C still raises KeyboardInterrupt
-    normally (confirmed this matters -- `setraw` would silently swallow the existing Ctrl+C-based emergency
-    stop, which must keep working while this is active, not just when it isn't)."""
+    """
+    @brief Puts stdin into cbreak mode (single keypresses readable without waiting for Enter) for the duration of the
+    `with` block, restoring the original terminal settings afterward even on exception. Deliberately `tty.setcbreak`,
+    not `tty.setraw`: cbreak leaves ISIG enabled, so Ctrl+C still raises KeyboardInterrupt normally (confirmed this
+    matters -- `setraw` would silently swallow the existing Ctrl+C-based emergency stop, which must keep working while
+    this is active, not just when it isn't).
+
+    @return A context manager; nothing is bound by the with statement.
+    """
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
     try:
@@ -674,13 +857,18 @@ def cbreak_terminal():
 
 
 def wait_for_space(prompt: str, poll=None, flush: bool = True) -> None:
-    """Prints `prompt`, then blocks until a space bar press. Enters its own cbreak context (nesting inside
-    an outer one is fine) so Ctrl+C keeps working. `poll`, if given, is called ~20x/s while waiting so a
-    safety check (e.g. the controller e-stop) is still live during the wait. Reads with os.read, not
-    sys.stdin.read, so Python's text-layer buffering can't swallow a queued keypress from select(). `flush`
-    discards keys pressed BEFORE this prompt appeared -- required for the safety checklists (a mashed
-    space bar from an earlier step must not auto-confirm "the robot is hoisted"), skipped for per-step
-    gating where pre-queued presses are intentional."""
+    """
+    @brief Prints `prompt`, then blocks until a space bar press. Enters its own cbreak context (nesting inside an outer
+    one is fine) so Ctrl+C keeps working. `poll`, if given, is called ~20x/s while waiting so a safety check (e.g. the
+    controller e-stop) is still live during the wait. Reads with os.read, not sys.stdin.read, so Python's text-layer
+    buffering can't swallow a queued keypress from select(). `flush` discards keys pressed BEFORE this prompt appeared
+    -- required for the safety checklists (a mashed space bar from an earlier step must not auto-confirm "the robot is
+    hoisted"), skipped for per-step gating where pre-queued presses are intentional.
+
+    @param prompt Text printed before waiting.
+    @param poll Callback run about 20 times a second while waiting; None for none.
+    @param flush Discard keys pressed before the prompt appeared.
+    """
     print(prompt, flush=True)
     fd = sys.stdin.fileno()
     with cbreak_terminal():
@@ -700,16 +888,27 @@ def wait_for_space(prompt: str, poll=None, flush: bool = True) -> None:
 
 
 class StepConfirmGate:
-    """Blocks every `steps_per_confirm`-th call to `.wait()` until a space bar press, then lets that many
-    calls through before blocking again. `steps_per_confirm=1` (the default when this feature is on at all)
-    means every single step waits for its own press. `poll` (see wait_for_space) keeps the controller
-    e-stop live while blocked."""
+    """
+    @brief Blocks every `steps_per_confirm`-th call to `.wait()` until a space bar press, then lets that many calls
+    through before blocking again. `steps_per_confirm=1` (the default when this feature is on at all) means every single
+    step waits for its own press. `poll` (see wait_for_space) keeps the controller e-stop live while blocked.
+    """
 
     def __init__(self, steps_per_confirm: int):
+        """
+        @brief Gate that needs a key press every steps_per_confirm steps.
+
+        @param steps_per_confirm Steps allowed per press; values below 1 count as 1.
+        """
         self.steps_per_confirm = max(1, steps_per_confirm)
         self._remaining = 0
 
     def wait(self, poll=None) -> None:
+        """
+        @brief Block for a space press when the allowance is used up, then count one step.
+
+        @param poll Callback run while waiting (see wait_for_space); None for none.
+        """
         if self._remaining <= 0:
             wait_for_space(
                 f"[CONFIRM] Press SPACE to send the next {self.steps_per_confirm} command(s)...",
@@ -739,42 +938,57 @@ _CONTROLLER_BYTE3_BUTTONS = ("A", "B", "X", "Y", "Up", "Right", "Down", "Left")
 
 
 class EmergencyStop(Exception):
-    """Raised when the handheld controller's L2+B e-stop combo is detected."""
+    """
+    @brief Raised when the handheld controller's L2+B e-stop combo is detected.
+    """
 
 
 class TorqueResponseFault(RuntimeError):
-    """Raised when the robot demonstrably is not applying torque to our commands."""
+    """
+    @brief Raised when the robot demonstrably is not applying torque to our commands.
+    """
 
 
 class TrackingFault(RuntimeError):
-    """Raised when commands and reality have diverged dangerously: persistent large position error, torque
-    near the motors' limit, or a ramp that could not reach its target within the tether."""
+    """
+    @brief Raised when commands and reality have diverged dangerously: persistent large position error, torque near the
+    motors' limit, or a ramp that could not reach its target within the tether.
+    """
 
 
 class JointSpeedFault(TrackingFault):
-    """Raised when the robot's actual measured joint velocity (LowState's dq, not the commanded target)
-    stays above its per-joint-type cap for too long -- the real-hardware analog of Isaac/PhysX's hard
-    `velocity_limit_sim` clamp, which overwrites the simulated joint's physical velocity state directly.
-    Real hardware has no equivalent lever (we can't overwrite physical velocity, only the position target
-    we command), so this reacts to the robot's actual speed instead: a joint moving this fast for several
-    consecutive ticks means something is off (free-swinging, a drop, a runaway command) regardless of
-    whether clamp_step/tether_limit/the torque watchdog have also caught it. Subclasses TrackingFault so
-    it's handled by the same except clause as every other "stop now" condition."""
+    """
+    @brief Raised when the robot's actual measured joint velocity (LowState's dq, not the commanded target) stays above
+    its per-joint-type cap for too long -- the real-hardware analog of Isaac/PhysX's hard `velocity_limit_sim` clamp,
+    which overwrites the simulated joint's physical velocity state directly. Real hardware has no equivalent lever (we
+    can't overwrite physical velocity, only the position target we command), so this reacts to the robot's actual speed
+    instead: a joint moving this fast for several consecutive ticks means something is off (free-swinging, a drop, a
+    runaway command) regardless of whether clamp_step/tether_limit/the torque watchdog have also caught it. Subclasses
+    TrackingFault so it's handled by the same except clause as every other "stop now" condition.
+    """
 
 
 def tether_limit(
     target_isaac_order: list[float], actual_isaac_order: list[float], max_dev_rad: float | list[float],
     joint_names: list[str]
 ) -> tuple[list[float], list[str]]:
-    """Limits every commanded joint target to within `max_dev_rad` of that joint's ACTUAL position, returning
-    the limited target and the names of joints that were limited.
+    """
+    @brief Limits every commanded joint target to within `max_dev_rad` of that joint's ACTUAL position, returning the
+    limited target and the names of joints that were limited.
 
-    Why (real hardware, 2026-10-02): the policy loop's targets ran 70-97 deg away from where the legs actually
+    @details Why (real hardware, 2026-10-02): the policy loop's targets ran 70-97 deg away from where the legs actually
     were (robot partly on a winch, feet loaded unevenly), and at kp=25 that gap is torque = kp * error = 32 Nm,
     above the ~23.5 Nm effort limit, after which the robot cut torque and went to a red-LED fault. clamp_step
     only limits change per tick relative to the previous TARGET, so it cannot stop a target that has drifted
     far from reality. This bounds the PD torque at kp * max_dev (e.g. 25 * 15 deg = 6.5 Nm) no matter what the
-    policy or ramp asks for -- the software effort limit the unused `effort_limit` config value was meant to be."""
+    policy or ramp asks for -- the software effort limit the unused `effort_limit` config value was meant to be.
+
+    @param target_isaac_order Joint position targets in Isaac joint order (rad).
+    @param actual_isaac_order Measured joint positions in Isaac order (rad).
+    @param max_dev_rad Allowed distance from the actual position, one value or one per joint (rad).
+    @param joint_names Joint names in Isaac order, for messages.
+    @return (limited targets, names of the joints that were limited).
+    """
     limited, limited_names = [], []
     # max_dev_rad may be a scalar or a per-joint list (the calves get a wider leash while lifting, see
     # SafetyMonitor.set_lift_mode).
@@ -793,18 +1007,28 @@ def tether_limit(
 
 
 class LinkLost(Exception):
-    """Raised when LowState stops arriving (cable pulled, robot rebooting/powered off).
+    """
+    @brief Raised when LowState stops arriving (cable pulled, robot rebooting/powered off).
 
-    Real incident: a deploy script left running kept streaming full-kp LowCmd at 500 Hz through a cable
+    @details Real incident: a deploy script left running kept streaming full-kp LowCmd at 500 Hz through a cable
     disconnect; when the link returned, the robot had rebooted into normal sport mode and the stale stream
     fought it -- violent ~45 Hz chatter. On link loss the script must STOP publishing and exit, never wait
-    for the link to come back."""
+    for the link to come back.
+    """
 
 
 def handover_kp(tick: int, n_ticks: int, hold_kp: float, kp: float) -> float:
-    """kp for policy tick `tick` (0-based) while fading from the stiff ramp hold to the policy's gain over
-    `n_ticks` ticks. Real run: dropping 60 -> 25 on one tick let the robot sag ~40 deg in 0.5 s before the
-    policy could take the load; a short fade gives it ticks to catch up. n_ticks <= 0 means an immediate drop."""
+    """
+    @brief kp for policy tick `tick` (0-based) while fading from the stiff ramp hold to the policy's gain over `n_ticks`
+    ticks. Real run: dropping 60 -> 25 on one tick let the robot sag ~40 deg in 0.5 s before the policy could take the
+    load; a short fade gives it ticks to catch up. n_ticks <= 0 means an immediate drop.
+
+    @param tick Policy tick, 0-based.
+    @param n_ticks Length of the fade in ticks.
+    @param hold_kp Stiffness of the ramp hold.
+    @param kp The policy's stiffness.
+    @return kp for this tick.
+    """
     if n_ticks <= 0 or tick >= n_ticks - 1:
         return kp
     return hold_kp + (kp - hold_kp) * (tick + 1) / n_ticks
@@ -816,6 +1040,12 @@ LINK_LOST_AFTER_S = 0.5  # LowState normally arrives at ~500 Hz; half a second o
 
 
 def decode_controller_buttons(wireless_remote: bytes) -> dict[str, bool]:
+    """
+    @brief Decode the button bits of the handheld controller state.
+
+    @param wireless_remote The 40-byte wireless_remote field of LowState.
+    @return {button name: pressed}; empty when the field is too short.
+    """
     if len(wireless_remote) < 4:
         return {}
     byte2, byte3 = wireless_remote[2], wireless_remote[3]
@@ -825,15 +1055,23 @@ def decode_controller_buttons(wireless_remote: bytes) -> dict[str, bool]:
 
 
 def estop_pressed(wireless_remote: bytes) -> bool:
+    """
+    @brief True while the operator holds the e-stop chord (L2 + B).
+
+    @param wireless_remote The 40-byte wireless_remote field of LowState.
+    @return Whether both buttons are pressed.
+    """
     buttons = decode_controller_buttons(wireless_remote)
     return buttons.get("L2", False) and buttons.get("B", False)
 
 
 class TorqueResponseWatchdog:
-    """Raises TorqueResponseFault after `consecutive_steps` consecutive updates where stiffness is at least
-    `kp_fraction_threshold` of full, the commanded-vs-actual error exceeds `err_threshold_rad`, yet the
-    robot reports less than `tau_threshold_nm` of torque on every joint (a stiff PD loop with that much error
-    should be producing several Nm). Any update that doesn't meet all three resets the count."""
+    """
+    @brief Raises TorqueResponseFault after `consecutive_steps` consecutive updates where stiffness is at least
+    `kp_fraction_threshold` of full, the commanded-vs-actual error exceeds `err_threshold_rad`, yet the robot reports
+    less than `tau_threshold_nm` of torque on every joint (a stiff PD loop with that much error should be producing
+    several Nm). Any update that doesn't meet all three resets the count.
+    """
 
     def __init__(
         self,
@@ -842,6 +1080,14 @@ class TorqueResponseWatchdog:
         err_threshold_rad: float = math.radians(10.0),
         tau_threshold_nm: float = 0.5,
     ):
+        """
+        @brief Set the thresholds and the number of consecutive bad steps that trigger a fault.
+
+        @param consecutive_steps Consecutive bad steps before raising.
+        @param kp_fraction_threshold Minimum fraction of full kp for a step to be checked.
+        @param err_threshold_rad Position error above which torque is expected.
+        @param tau_threshold_nm Torque below which the motors count as not responding.
+        """
         self.consecutive_steps = consecutive_steps
         self.kp_fraction_threshold = kp_fraction_threshold
         self.err_threshold_rad = err_threshold_rad
@@ -849,6 +1095,14 @@ class TorqueResponseWatchdog:
         self._count = 0
 
     def update(self, kp_fraction: float, max_err_rad: float, max_abs_tau_nm: float) -> None:
+        """
+        @brief Count a step with a large error but no torque; raise when the count reaches consecutive_steps.
+
+        @param kp_fraction Current kp as a fraction of full kp.
+        @param max_err_rad Largest joint position error this step.
+        @param max_abs_tau_nm Largest estimated joint torque this step.
+        @throws TorqueResponseFault The motors did not respond for consecutive_steps steps.
+        """
         if (
             kp_fraction >= self.kp_fraction_threshold
             and max_err_rad > self.err_threshold_rad
@@ -867,20 +1121,35 @@ class TorqueResponseWatchdog:
 
 
 class JointSpeedWatchdog:
-    """Raises JointSpeedFault after `consecutive_steps` consecutive updates where any joint's actual
-    measured |velocity| exceeds its per-joint-type cap (hip/thigh/calf, same three-value convention as
-    sim2sim's --joint_speed_cap). Default caps (30.1, 30.1, 15.7 rad/s) are this robot's own
-    DCMotorCfg.velocity_limit values (robot_cfg.py) -- the real motors' rated speed, not an
-    arbitrary number -- so tripping this means the joint is moving faster than its own rated speed, not
-    just "fast for this gait." Any update under every joint's cap resets the count."""
+    """
+    @brief Raises JointSpeedFault after `consecutive_steps` consecutive updates where any joint's actual measured
+    |velocity| exceeds its per-joint-type cap (hip/thigh/calf, same three-value convention as sim2sim's
+    --joint_speed_cap). Default caps (30.1, 30.1, 15.7 rad/s) are this robot's own DCMotorCfg.velocity_limit values
+    (robot_cfg.py) -- the real motors' rated speed, not an arbitrary number -- so tripping this means the joint is
+    moving faster than its own rated speed, not just "fast for this gait." Any update under every joint's cap resets the
+    count.
+    """
 
     def __init__(self, consecutive_steps: int, caps_by_type: dict[str, float], joint_names: list[str]):
+        """
+        @brief Set the per-joint speed caps and the number of consecutive over-speed steps that trigger a fault.
+
+        @param consecutive_steps Consecutive over-speed steps before raising.
+        @param caps_by_type {hip, thigh, calf: cap in rad/s}.
+        @param joint_names Joint names in Isaac order; the type is read from each name.
+        """
         self.consecutive_steps = consecutive_steps
         self.caps_rad_s = [caps_by_type[name.split("_")[1]] for name in joint_names]
         self.joint_names = joint_names
         self._count = 0
 
     def update(self, actual_vel_isaac_order: list[float]) -> None:
+        """
+        @brief Count a step where any joint exceeds its cap; raise when the count reaches consecutive_steps.
+
+        @param actual_vel_isaac_order Measured joint velocities in Isaac order (rad/s).
+        @throws JointSpeedFault A joint stayed over its cap for consecutive_steps steps.
+        """
         over = [
             (name, v, cap)
             for name, v, cap in zip(self.joint_names, actual_vel_isaac_order, self.caps_rad_s)
@@ -899,14 +1168,32 @@ class JointSpeedWatchdog:
 
 
 class SafetyMonitor:
-    """Per-tick safety checks bundled for ramp_to_default_pose() and the main loop: controller e-stop,
-    tracking telemetry (max position error / max |tau_est|), the torque-response watchdog, and optional
-    TensorBoard scalars. `poll()` is the e-stop-only variant used while blocked waiting for a keypress."""
+    """
+    @brief Per-tick safety checks bundled for ramp_to_default_pose() and the main loop: controller e-stop, tracking
+    telemetry (max position error / max |tau_est|), the torque-response watchdog, and optional TensorBoard scalars.
+    `poll()` is the e-stop-only variant used while blocked waiting for a keypress.
+    """
 
     def __init__(self, state: LatestRobotState, sdk_to_isaac: list[int], watchdog: TorqueResponseWatchdog,
                  joint_names: list[str], max_dev_rad: float, abort_err_rad: float, abort_steps: int,
                  tau_abort_nm: float, speed_watchdog: JointSpeedWatchdog | None = None, writer=None,
                  link_lost_after_s: float = LINK_LOST_AFTER_S, calf_tau_abort_nm: float | None = None):
+        """
+        @brief Bundle the robot state, watchdogs and abort thresholds checked every tick.
+
+        @param state Shared robot state.
+        @param sdk_to_isaac Index map from Isaac slot to SDK motor.
+        @param watchdog Torque-response watchdog.
+        @param joint_names Joint names in Isaac order, for messages.
+        @param max_dev_rad Tether distance from the actual position (rad).
+        @param abort_err_rad Position error that counts toward an abort (rad).
+        @param abort_steps Consecutive steps over abort_err_rad before aborting.
+        @param tau_abort_nm Estimated torque that aborts at once (Nm).
+        @param speed_watchdog Optional joint-speed watchdog; None for none.
+        @param writer Optional TensorBoard writer for the safety scalars; None for none.
+        @param link_lost_after_s LowState silence that counts as a lost link (s).
+        @param calf_tau_abort_nm Torque abort for the calves; None uses tau_abort_nm.
+        """
         self.state = state
         self.sdk_to_isaac = sdk_to_isaac
         self.watchdog = watchdog
@@ -931,40 +1218,81 @@ class SafetyMonitor:
         self._lift_calf_tau_abort_nm: float | None = None
 
     def set_lift_mode(self, calf_dev_rad: float, calf_tau_abort_nm: float) -> None:
-        """Startup lift only: a robot rising from prone needs more rear-calf torque than the 15 deg tether's
-        kp*dev ceiling allows (real run: max |tau| flat at 16.5 Nm = the cap, calves stuck 45 deg short). Widens
-        ONLY the calves' tether and torque abort (calves are rated 45.4 Nm; hip/thigh 23.7 Nm keep the normal
-        leash and the normal abort). end_lift_mode() restores everything before the policy starts."""
+        """
+        @brief Startup lift only: a robot rising from prone needs more rear-calf torque than the 15 deg tether's kp*dev
+        ceiling allows (real run: max |tau| flat at 16.5 Nm = the cap, calves stuck 45 deg short). Widens ONLY the
+        calves' tether and torque abort (calves are rated 45.4 Nm; hip/thigh 23.7 Nm keep the normal leash and the
+        normal abort). end_lift_mode() restores everything before the policy starts.
+
+        @param calf_dev_rad Calf tether distance while lifting (rad).
+        @param calf_tau_abort_nm Calf torque abort while lifting (Nm).
+        """
         self._lift_dev_rad = calf_dev_rad
         self._lift_calf_tau_abort_nm = calf_tau_abort_nm
 
     def end_lift_mode(self) -> None:
+        """
+        @brief Restore the normal calf tether and torque abort.
+        """
         self._lift_dev_rad = None
         self._lift_calf_tau_abort_nm = None
 
     def _is_calf(self, i: int) -> bool:
+        """
+        @brief Whether joint i is a calf.
+
+        @param i Isaac joint index.
+        @return True for a calf joint.
+        """
         return self.joint_names[i].endswith("_calf_joint")
 
     def actual_tau_isaac_order(self) -> list[float]:
+        """
+        @brief Estimated joint torques.
+
+        @return Torques in Isaac order (Nm).
+        """
         snap = self.state.snapshot()
         return [snap.tau_est[sdk_i] for sdk_i in self.sdk_to_isaac]
 
     def actual_isaac_order(self) -> list[float]:
+        """
+        @brief Measured joint positions.
+
+        @return Positions in Isaac order (rad).
+        """
         snap = self.state.snapshot()
         return [snap.joint_pos[sdk_i] for sdk_i in self.sdk_to_isaac]
 
     def actual_vel_isaac_order(self) -> list[float]:
+        """
+        @brief Measured joint velocities.
+
+        @return Velocities in Isaac order (rad/s).
+        """
         snap = self.state.snapshot()
         return [snap.joint_vel[sdk_i] for sdk_i in self.sdk_to_isaac]
 
     def limit_target(self, target_isaac_order: list[float]) -> tuple[list[float], list[str]]:
-        """Tether: see tether_limit. Applied to every target before it reaches the publish buffer."""
+        """
+        @brief Tether: see tether_limit. Applied to every target before it reaches the publish buffer.
+
+        @param target_isaac_order Joint position targets in Isaac joint order (rad).
+        @return (limited targets, names of the joints that were limited).
+        """
         dev = self.max_dev_rad
         if self._lift_dev_rad is not None:
             dev = [self._lift_dev_rad if self._is_calf(i) else self.max_dev_rad for i in range(len(self.joint_names))]
         return tether_limit(target_isaac_order, self.actual_isaac_order(), dev, self.joint_names)
 
     def _raise_if_unsafe(self, snap: LatestRobotState) -> None:
+        """
+        @brief Raise when the link is lost or the operator holds the e-stop.
+
+        @param snap State snapshot to check.
+        @throws LinkLost No LowState for longer than link_lost_after_s.
+        @throws EmergencyStop The controller e-stop chord is held.
+        """
         age = snap.age_s()
         if age > self.link_lost_after_s:
             raise LinkLost(
@@ -976,11 +1304,22 @@ class SafetyMonitor:
             raise EmergencyStop("Controller e-stop (L2+B) pressed.")
 
     def poll(self) -> None:
+        """
+        @brief Link and e-stop check only, for use while waiting for a key press.
+        """
         self._raise_if_unsafe(self.state.snapshot())
 
     def check(self, held_target_isaac_order: list[float], kp_fraction: float) -> tuple[float, float]:
-        """Returns (max_abs_position_error_rad, max_abs_tau_est_nm) and raises LinkLost / EmergencyStop /
-        TorqueResponseFault when warranted. `held_target_isaac_order` is what is currently being published."""
+        """
+        @brief Returns (max_abs_position_error_rad, max_abs_tau_est_nm) and raises LinkLost / EmergencyStop /
+        TorqueResponseFault when warranted. `held_target_isaac_order` is what is currently being published.
+
+        @param held_target_isaac_order Targets currently being published, in Isaac order (rad).
+        @param kp_fraction Current kp as a fraction of full kp, for the torque-response watchdog.
+        @return (largest position error in rad, largest estimated torque in Nm).
+        @throws TrackingFault A joint torque reached its abort limit, or the position error stayed above
+        abort_err_rad for abort_steps steps.
+        """
         snap = self.state.snapshot()
         self._raise_if_unsafe(snap)
         actual = [snap.joint_pos[sdk_i] for sdk_i in self.sdk_to_isaac]
@@ -1026,23 +1365,38 @@ class SafetyMonitor:
 
 
 def format_degrees(isaac_order_values: list[float], joint_names: list[str]) -> str:
+    """
+    @brief Format joint angles as name=+12.3° pairs.
+
+    @param isaac_order_values Angles in Isaac order (rad).
+    @param joint_names Joint names in Isaac order, for messages.
+    @return One line of text.
+    """
     return "  ".join(f"{name}={math.degrees(v):+.1f}°" for name, v in zip(joint_names, isaac_order_values))
 
 
 def clamp_step(
     current_isaac_order: list[float], target_isaac_order: list[float], max_delta_rad: float, joint_names: list[str]
 ) -> tuple[list[float], list[str]]:
-    """Clamps the per-joint change from `current_isaac_order` (whatever target_buf currently holds) to
-    `target_isaac_order` (what the policy just computed) to at most `max_delta_rad`, returning the clamped
-    target and the names of any joints that were actually clipped.
+    """
+    @brief Clamps the per-joint change from `current_isaac_order` (whatever target_buf currently holds) to
+    `target_isaac_order` (what the policy just computed) to at most `max_delta_rad`, returning the clamped target and
+    the names of any joints that were actually clipped.
 
-    Added after a real-hardware incident where the ramp-to-default-pose handoff into the policy loop
+    @details Added after a real-hardware incident where the ramp-to-default-pose handoff into the policy loop
     produced a single, unsmoothed ~5-7 degree jump across multiple legs simultaneously: the ramp only
     interpolates the transition TO default_joint_pos -- the first policy inference afterward runs with
     last_action still all-zeros (a genuine reset-like state) and its raw action can legitimately be large,
     but was being written straight to target_buf in one `set()` call with no interpolation, the same as any
     later tick. Applying this clamp on every tick (not just the first) is a general safety net against any
-    anomalously large policy output, not a special case for startup alone."""
+    anomalously large policy output, not a special case for startup alone.
+
+    @param current_isaac_order Targets currently held (rad).
+    @param target_isaac_order New targets from the policy (rad).
+    @param max_delta_rad Largest change allowed per tick (rad).
+    @param joint_names Joint names in Isaac order, for messages.
+    @return (clamped targets, names of the joints that were clipped).
+    """
     clamped = []
     clipped_names = []
     for name, cur, tgt in zip(joint_names, current_isaac_order, target_isaac_order):
@@ -1072,18 +1426,19 @@ def ramp_to_default_pose(
     settle_s: float = 0.0,
     settle_tol_rad: float = math.radians(6.0),
 ) -> None:
-    """Required safety step, previously MISSING entirely: linearly interpolates the published target from
-    the robot's actual current joint positions to `default_isaac_order` over `duration_s`, instead of
-    jumping straight there. Without this, `LowCmdTarget` starts life already set to `default_isaac_order`
-    the instant the ~500 Hz publish thread begins (see main()) -- at full `kp` stiffness, with zero regard
-    for how far that is from wherever the robot's joints actually are the moment onboard control releases.
-    Confirmed directly to cause a sudden, rough snap-to-pose on first real-hardware use (not hypothetical):
-    the robot's actual pose right after release can differ from the trained default by tens of degrees on
-    some joints (observed up to ~45 degrees during this session's own rig-hung preflight checks), and a
-    PD controller commanded to close that gap instantaneously does exactly what you'd expect. The publish
-    thread is already running throughout this call (started before this is invoked) -- this only ever
-    writes progressively-interpolated values into `target_buf`, same mechanism the policy loop uses after.
+    """
+    @brief Required safety step, previously MISSING entirely: linearly interpolates the published target from the
+    robot's actual current joint positions to `default_isaac_order` over `duration_s`, instead of jumping straight
+    there. Without this, `LowCmdTarget` starts life already set to `default_isaac_order` the instant the ~500 Hz publish
+    thread begins (see main()) -- at full `kp` stiffness, with zero regard for how far that is from wherever the robot's
+    joints actually are the moment onboard control releases. Confirmed directly to cause a sudden, rough snap-to-pose on
+    first real-hardware use (not hypothetical): the robot's actual pose right after release can differ from the trained
+    default by tens of degrees on some joints (observed up to ~45 degrees during this session's own rig-hung preflight
+    checks), and a PD controller commanded to close that gap instantaneously does exactly what you'd expect. The publish
+    thread is already running throughout this call (started before this is invoked) -- this only ever writes
+    progressively-interpolated values into `target_buf`, same mechanism the policy loop uses after.
 
+    @details
     `kp` is ALSO ramped here, from `start_kp` to `full_kp`, synchronized with the same position-ramp alpha
     (not on its own separate schedule) -- added after a real-hardware incident where, even with the position
     ramp already in place, a jerk still happened before the ramp's own ticks ever got reported as sent (the
@@ -1099,6 +1454,19 @@ def ramp_to_default_pose(
     `gate`, if given (see StepConfirmGate), prints each interpolated step (position and kp) in degrees/Nm
     and blocks for a space bar press before it reaches target_buf -- the ramp becomes operator-paced rather
     than real-time.
+
+    @param target_buf Shared buffer the ramp writes targets and kp to.
+    @param start_isaac_order Joint positions the ramp starts from (rad).
+    @param default_isaac_order Default pose the ramp ends at (rad).
+    @param duration_s Ramp duration in seconds.
+    @param control_dt Seconds per ramp step.
+    @param isaac_joint_order Joint names in Isaac order, for messages.
+    @param start_kp Stiffness at the start of the ramp.
+    @param full_kp Stiffness at the end of the ramp.
+    @param gate Optional per-step confirmation gate; None for none.
+    @param monitor Optional safety monitor checked every step; None for none.
+    @param settle_s Seconds to hold the final pose and wait for it to settle; 0 to skip.
+    @param settle_tol_rad Position error under which the pose counts as settled (rad).
     """
     num_steps = max(1, int(round(duration_s / control_dt)))
     print(f"[INFO] Moving smoothly to default pose over {duration_s:.1f}s ({num_steps} steps), kp ramping "
@@ -1191,13 +1559,26 @@ def log_live_plot(writer, step: int, cmd: list[float], actual_lin_vel: tuple, ac
                    actual_pitch: float, actual_lean: float,
                    commanded_isaac: list[float] | None = None, actual_isaac: list[float] | None = None,
                    joint_names: list[str] | None = None) -> None:
-    """No height tags: real hardware has no height measurement to plot (see mdp/commands.py's module
-    docstring). src/sim2sim/sim2sim_mujoco.py, which CAN measure true height, logs its own cmd_height/
-    actual_height tags directly rather than through this function.
+    """
+    @brief No height tags: real hardware has no height measurement to plot (see mdp/commands.py's module docstring).
+    src/sim2sim/sim2sim_mujoco.py, which CAN measure true height, logs its own cmd_height/ actual_height tags directly
+    rather than through this function.
 
-    If `commanded_isaac`/`actual_isaac`/`joint_names` are given, logs per-joint commanded vs actual position
-    (degrees) under JointPos/<name>/{cmd,actual} -- the signal that distinguishes "the policy is crouching"
-    from "a joint cannot follow the command" (e.g. the cold-start sag that lands the rear knees on the ground)."""
+    @details If `commanded_isaac`/`actual_isaac`/`joint_names` are given, logs per-joint commanded vs actual position
+    (degrees) under `JointPos/<name>/{cmd,actual}` -- the signal that distinguishes "the policy is crouching"
+    from "a joint cannot follow the command" (e.g. the cold-start sag that lands the rear knees on the ground).
+
+    @param writer TensorBoard SummaryWriter.
+    @param step Global step for the scalars.
+    @param cmd Commanded [lin_x, lin_y, ang_z, pitch, lean].
+    @param actual_lin_vel Measured base linear velocity (vx, vy, vz).
+    @param actual_ang_vel_z Measured yaw rate (rad/s).
+    @param actual_pitch Measured pitch (rad).
+    @param actual_lean Measured lean (rad).
+    @param commanded_isaac Optional joint targets in Isaac order, for the per-joint tags.
+    @param actual_isaac Optional measured joint positions in Isaac order, for the per-joint tags.
+    @param joint_names Joint names for the per-joint tags; needed with the two above.
+    """
     writer.add_scalar("Metrics/base_velocity/cmd_lin_vel_x", cmd[0], step)
     writer.add_scalar("Metrics/base_velocity/actual_lin_vel_x", actual_lin_vel[0], step)
     writer.add_scalar("Metrics/base_velocity/cmd_lin_vel_y", cmd[1], step)
@@ -1248,11 +1629,17 @@ OBS_LAYOUT = {
 
 
 def policy_obs_layout(policy, history_length: int = 1) -> tuple[int, dict]:
-    """(base_frame_dim, layout) for a policy whose actual input is ``base_frame_dim * history_length``.
+    """
+    @brief (base_frame_dim, layout) for a policy whose actual input is ``base_frame_dim * history_length``.
 
+    @details
     The exported net's first Linear layer input is the STACKED width (e.g. 282 = 47 * 6 for the obs_stacking_with_height
     policy). ``history_length`` is passed explicitly (from DeployConfig) rather than inferred by factoring the
     width, which would be ambiguous. We assert the width divides evenly and the per-frame dim is a known layout.
+
+    @param policy Exported TorchScript policy.
+    @param history_length Number of stacked frames.
+    @return (single-frame width, layout dict with cmd_width, has_lin_vel and has_height_obs).
     """
     first_weight = next(p for p in policy.parameters() if p.dim() == 2)
     stacked_dim = int(first_weight.shape[1])
@@ -1290,7 +1677,13 @@ OBS_HISTORY_NEWEST_LAST = True
 
 
 def frame_term_widths(base_dim: int, layout: dict) -> list[int]:
-    """Per-term widths within ONE frame, in build_observation's order, for term-major stacking. Sums to base_dim."""
+    """
+    @brief Per-term widths within ONE frame, in build_observation's order, for term-major stacking. Sums to base_dim.
+
+    @param base_dim Single-frame width.
+    @param layout Layout from policy_obs_layout.
+    @return Term widths in order.
+    """
     widths: list[int] = []
     if layout["has_lin_vel"]:
         widths.append(3)  # base_lin_vel
@@ -1303,18 +1696,35 @@ def frame_term_widths(base_dim: int, layout: dict) -> list[int]:
 
 
 class ObsEmaFilter:
-    """First-order EMA low-pass on an observation vector (list[float]); same one-pole filter the training obs term
+    """
+    @brief First-order EMA low-pass on an observation vector (list[float]); same one-pole filter the training obs term
     uses (mdp.obs_filters.alpha_from_cutoff), so the policy sees the same filtered joint_vel in sim and on hardware.
-    cutoff_hz=None disables it (exact passthrough), so a policy trained without the filter is unaffected."""
+    cutoff_hz=None disables it (exact passthrough), so a policy trained without the filter is unaffected.
+    """
 
     def __init__(self, cutoff_hz: float | None, dt: float):
+        """
+        @brief Set the filter coefficient from the cutoff and the sample period.
+
+        @param cutoff_hz Cutoff frequency; None disables the filter.
+        @param dt Sample period (s).
+        """
         self.alpha = None if cutoff_hz is None else (1.0 - math.exp(-2.0 * math.pi * cutoff_hz * dt))
         self._y: list[float] | None = None
 
     def reset(self) -> None:
+        """
+        @brief Forget the filter state; the next sample seeds it again.
+        """
         self._y = None
 
     def filter(self, x: list[float]) -> list[float]:
+        """
+        @brief Filter one sample.
+
+        @param x Raw values.
+        @return Filtered values (x unchanged when the filter is disabled).
+        """
         if self.alpha is None:
             return list(x)
         if self._y is None:  # first sample seeds the filter (no startup transient)
@@ -1325,8 +1735,10 @@ class ObsEmaFilter:
 
 
 class ObsHistory:
-    """Per-step ring buffer that turns single base_dim frames into the stacked vector the policy expects.
+    """
+    @brief Per-step ring buffer that turns single base_dim frames into the stacked vector the policy expects.
 
+    @details
     Mirrors Isaac Lab's group history: on the first push (or after reset()) the buffer is PADDED by repeating that
     first frame H times (Isaac Lab fills a freshly reset CircularBuffer with the current obs), so the stack is
     full-width from tick 0. The flat layout follows OBS_HISTORY_TERM_MAJOR / OBS_HISTORY_NEWEST_LAST.
@@ -1336,15 +1748,29 @@ class ObsHistory:
     """
 
     def __init__(self, history_length: int, term_widths: list[int] | None = None):
+        """
+        @brief Empty history of the given depth.
+
+        @param history_length Number of frames stacked.
+        @param term_widths Per-term widths for the term-major layout; None stacks whole frames.
+        """
         self.history_length = int(history_length)
         self.term_widths = term_widths
         self._buf: list[torch.Tensor] | None = None
 
     def reset(self) -> None:
+        """
+        @brief Clear the history; the next frame pads it again.
+        """
         self._buf = None
 
     def push_and_stack(self, frame: torch.Tensor) -> torch.Tensor:
-        """frame: (1, base_dim) -> (1, base_dim * history_length)."""
+        """
+        @brief frame: (1, base_dim) -> (1, base_dim * history_length).
+
+        @param frame Newest single frame, shape (1, base_dim).
+        @return Stacked observation, shape (1, base_dim * history_length).
+        """
         if self._buf is None:
             self._buf = [frame.clone() for _ in range(self.history_length)]  # startup padding = repeat first frame
         else:
@@ -1375,6 +1801,20 @@ def build_observation(
     include_base_lin_vel: bool = True,
     joint_vel_filter: ObsEmaFilter | None = None,
 ) -> torch.Tensor:
+    """
+    @brief Build one policy observation frame from the robot state, in the training term order.
+
+    @param cfg Deploy config.
+    @param state Robot state snapshot.
+    @param sdk_to_isaac Index map from Isaac slot to SDK motor.
+    @param default_joint_pos_isaac_order Default pose in Isaac order (rad).
+    @param manual_cmd Command values, as many as the policy's command width.
+    @param last_action Previous raw policy output.
+    @param base_height Base height for older policies that observe it; None to leave the term out.
+    @param include_base_lin_vel Whether the policy observes base_lin_vel.
+    @param joint_vel_filter Optional low-pass for joint_vel; None for raw velocities.
+    @return Frame tensor of shape (1, obs_dim).
+    """
     gravity_b = quat_rotate_inverse_wxyz(state.quat_wxyz, (0.0, 0.0, -1.0))
 
     joint_pos_isaac = [state.joint_pos[sdk_i] for sdk_i in sdk_to_isaac]
@@ -1433,10 +1873,17 @@ _RATED_SPEED_CAP = (30.1, 30.1, 15.7)  # hip, thigh, calf rad/s: robot_cfg.py ve
 
 
 def load_safety_profile(path: str, name: str, valid: set[str]) -> dict:
-    """Load one named block from the safety-profiles YAML and validate it against the real flag names.
+    """
+    @brief Load one named block from the safety-profiles YAML and validate it against the real flag names.
 
-    Returns {flag_dest: value} ready for argparse's set_defaults. Raises on an unknown profile or key so a typo
+    @details Returns {flag_dest: value} ready for argparse's set_defaults. Raises on an unknown profile or key so a typo
     fails loudly at startup instead of silently running with a default.
+
+    @param path Safety-profiles YAML.
+    @param name Profile to load.
+    @param valid argparse dest names a profile may set.
+    @return {flag_dest: value}.
+    @throws ValueError Unknown profile name or key.
     """
     with open(path) as f:
         data = yaml.safe_load(f) or {}
@@ -1467,6 +1914,11 @@ def load_safety_profile(path: str, name: str, valid: set[str]) -> dict:
 
 
 def parse_args():
+    """
+    @brief Parse the deploy command line, applying the safety and deploy profiles as defaults.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Deploy a trained Go2 policy on real hardware.")
     parser.add_argument(
         "--deploy_profile", type=str, default=None,
@@ -1726,6 +2178,9 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Deploy entry point: release onboard control, ramp to the default pose, then run the policy.
+    """
     args = parse_args()
     if args.safety_profile_values is not None:
         print(f"[INFO] Safety profile '{args.safety_profile}' ({args.safety_profiles_file}); explicit CLI flags override it:")
@@ -1818,9 +2273,19 @@ def main():
         # Subscribe BEFORE releasing (same order as Unitree's official C++ example's Init()), so state --
         # including the controller buttons and tau_est -- is already flowing while the release happens.
         def _on_low_state(msg: LowState_):
+            """
+            @brief rt/lowstate callback.
+
+            @param msg LowState_ message.
+            """
             state.update_from_low_state(msg)
 
         def _on_sportmode_state(msg: SportModeState_):
+            """
+            @brief rt/sportmodestate callback.
+
+            @param msg SportModeState_ message.
+            """
             state.update_from_sportmode_state(msg)
 
         low_state_sub = ChannelSubscriber("rt/lowstate", LowState_)
@@ -1972,6 +2437,9 @@ def main():
                     seen_buttons: set[str] = set()
 
                     def _pause_poll() -> None:
+                        """
+                        @brief While paused for hoisting: print controller button changes and keep the e-stop live.
+                        """
                         nonlocal seen_buttons
                         pressed = {
                             n for n, v in decode_controller_buttons(state.snapshot().wireless_remote).items() if v

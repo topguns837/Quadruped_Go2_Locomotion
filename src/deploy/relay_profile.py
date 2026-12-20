@@ -3,9 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Optional ``relay:`` block of a deploy profile (src/deploy/configs/safety_profiles.yaml) for deploy_real_wireless.py.
+"""
+@brief Optional ``relay:`` block of a deploy profile (src/deploy/configs/safety_profiles.yaml) for
+deploy_real_wireless.py.
 
-Pure YAML + validation, no torch / SDK, so it is unit-testable anywhere. The block's keys map onto the wireless
+@details Pure YAML + validation, no torch / SDK, so it is unit-testable anywhere. The block's keys map onto the wireless
 script's relay flags; the result is fed to argparse ``set_defaults`` so precedence stays CLI > profile > default.
 deploy_real.py (wired) ignores the block.
 """
@@ -32,24 +34,60 @@ ROBOT_LAN = ipaddress.ip_network("192.168.123.0/24")
 
 
 def _need_str(profile: str, key: str, v) -> str:
+    """
+    @brief Validate a non-empty string value.
+
+    @param profile Safety profile name, for error messages.
+    @param key Key within the relay block, for error messages.
+    @param v Value from the YAML.
+    @return v.
+    @throws ValueError v is not a non-empty string.
+    """
     if not isinstance(v, str) or not v.strip():
         raise ValueError(f"profile '{profile}' relay.{key} must be a non-empty string, got {v!r}")
     return v
 
 
 def _need_port(profile: str, key: str, v) -> int:
+    """
+    @brief Validate a TCP/UDP port number.
+
+    @param profile Safety profile name, for error messages.
+    @param key Key within the relay block, for error messages.
+    @param v Value from the YAML.
+    @return v.
+    @throws ValueError v is not an integer in 1..65535.
+    """
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 65535:
         raise ValueError(f"profile '{profile}' relay.{key} must be a port 1-65535, got {v!r}")
     return v
 
 
 def _need_rate(profile: str, key: str, v) -> float:
+    """
+    @brief Validate a positive rate.
+
+    @param profile Safety profile name, for error messages.
+    @param key Key within the relay block, for error messages.
+    @param v Value from the YAML.
+    @return v as a float.
+    @throws ValueError v is not a positive number.
+    """
     if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
         raise ValueError(f"profile '{profile}' relay.{key} must be a positive number, got {v!r}")
     return float(v)
 
 
 def _host(profile: str, key: str, v) -> str:
+    """
+    @brief Validate the relay host: a hostname, or an IP address that is not on the robot's motor LAN.
+
+    @param profile Safety profile name, for error messages.
+    @param key Key within the relay block, for error messages.
+    @param v Value from the YAML.
+    @return v.
+    @throws ValueError v is empty or an address in 192.168.123.0/24.
+    """
     v = _need_str(profile, key, v)
     try:
         ip = ipaddress.ip_address(v)
@@ -67,10 +105,16 @@ _CHECK = {"host": _host, "key_file": _need_str, "control_port": _need_port, "cmd
 
 
 def load_relay_block(path: str, name: str) -> dict:
-    """Return ``{relay_flag_dest: value}`` from profile ``name``'s ``relay:`` block ({} when it has none).
+    """
+    @brief Return ``{relay_flag_dest: value}`` from profile ``name``'s ``relay:`` block ({} when it has none).
 
-    Raises ValueError on an unknown profile, a non-mapping block, an unknown key or a bad value, so a typo fails at
-    startup rather than silently running against the wrong host.
+    @details
+    Validation is strict so a typo fails at startup rather than silently running against the wrong host.
+
+    @param path Safety-profiles YAML.
+    @param name Profile name.
+    @return {relay_flag_dest: validated value}; empty when the profile has no relay block.
+    @throws ValueError Unknown profile, a non-mapping block, an unknown key or a bad value.
     """
     with open(path) as f:
         data = yaml.safe_load(f) or {}

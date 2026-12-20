@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Sim2sim: runs an exported Go2 policy (models/*/exported/policy.pt) in MuJoCo.
+r"""
+@brief Sim2sim: runs an exported Go2 policy (models/*/exported/policy.pt) in MuJoCo.
 
+@details
 MuJoCo stands in for the robot: its state is written into deploy_real.py's `LatestRobotState` in SDK motor order,
 and the observation is built by deploy_real.py's own `build_observation` / `build_joint_index_maps`. So this checks
 both the policy's transfer to a second physics engine and the hardware observation path, with no robot involved.
@@ -20,7 +22,7 @@ height_penalty regulates it during training.
 
 Interpreter: Isaac Sim's bundled Python (no Kit needed), or any Python with torch, mujoco, numpy, pyyaml:
     /workspace/isaaclab/_isaac_sim/python.sh src/sim2sim/sim2sim_mujoco.py --manual_commands
-    /workspace/isaaclab/_isaac_sim/python.sh src/sim2sim/sim2sim_mujoco.py --headless \\
+    /workspace/isaaclab/_isaac_sim/python.sh src/sim2sim/sim2sim_mujoco.py --headless \
         --scenario src/sim2sim/scenarios/basic.yaml
 """
 
@@ -111,7 +113,13 @@ NOMINAL_HEIGHT_M = {"new": 0.337, "legacy": 0.30}
 
 
 def load_sim_config(config_path: str, policy_path: str | None) -> deploy_real.DeployConfig:
-    """Same fields as deploy_real.load_config, minus the network interface."""
+    """
+    @brief Same fields as deploy_real.load_config, minus the network interface.
+
+    @param config_path Deploy profile YAML.
+    @param policy_path Policy to use; None takes policy_path from the profile.
+    @return DeployConfig with network_interface None.
+    """
     with open(config_path) as f:
         raw = yaml.safe_load(f)
     return deploy_real.DeployConfig(
@@ -133,8 +141,14 @@ def load_sim_config(config_path: str, policy_path: str | None) -> deploy_real.De
 
 
 def load_policy(path: str, history_length: int = 1) -> tuple[torch.jit.ScriptModule, int]:
-    """Returns (policy, base_frame_dim). The net's input is base_frame_dim * history_length; see
-    deploy_real.policy_obs_layout for the divisibility/known-layout checks (reused here)."""
+    """
+    @brief Returns (policy, base_frame_dim). The net's input is base_frame_dim * history_length; see
+    deploy_real.policy_obs_layout for the divisibility/known-layout checks (reused here).
+
+    @param path Exported TorchScript policy.
+    @param history_length Number of stacked frames.
+    @return (policy in eval mode, single-frame input width).
+    """
     policy = torch.jit.load(path, map_location="cpu")
     policy.eval()
     base_dim, _ = deploy_real.policy_obs_layout(policy, history_length)
@@ -148,14 +162,25 @@ def load_policy(path: str, history_length: int = 1) -> tuple[torch.jit.ScriptMod
 
 @dataclass
 class Segment:
+    """
+    @brief One scenario segment: a fixed command held for a duration.
+    """
+
     name: str
     duration: float
     command: list[float]  # [lin_x, lin_y, ang_z, pitch, lean] or [..., height]: the 6th (height, m) is optional
 
 
 def load_scenario(path: str) -> list[Segment]:
-    """Read a scenario YAML (``segments: [{name, duration, command}]``). Fails with a message that names the file and
-    the segment instead of a bare KeyError, and rejects segments that would silently do nothing."""
+    """
+    @brief Read a scenario YAML (``segments: [{name, duration, command}]``). Fails with a message that names the file
+    and the segment instead of a bare KeyError, and rejects segments that would silently do nothing.
+
+    @param path Scenario YAML.
+    @return The segments in order.
+    @throws ValueError The file has no segments, a segment lacks a field, a command is not 5 or 6 wide, or a duration is
+    not positive.
+    """
     with open(path) as f:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict) or not isinstance(raw.get("segments"), list) or not raw["segments"]:
@@ -181,10 +206,26 @@ def load_scenario(path: str) -> list[Segment]:
 
 
 class MujocoGo2:
+    """
+    @brief The Go2 in MuJoCo, driven like Isaac Lab drives it: DC-motor PD torques at the physics rate.
+
+    @details Joints and actuators are looked up by name, so nothing depends on MuJoCo's own ordering.
+    Also reports state in the deploy code's format and detects falls the way training terminates.
+    """
+
     def __init__(
         self, model: mujoco.MjModel, cfg: deploy_real.DeployConfig, motor_limits: str = "hardware",
         joint_speed_cap: tuple[float, float, float] | None = None,
     ):
+        """
+        @brief Index the joints, set the motor limits and armature, and reset to the default pose.
+
+        @param model Model from go2_model.build_model; its actuator ranges and armature are changed in place.
+        @param cfg Deploy config: joint orders, default pose and kp/kd.
+        @param motor_limits Key of MOTOR_LIMITS selecting the effort and velocity limits.
+        @param joint_speed_cap Optional (hip, thigh, calf) hard joint-speed cap in rad/s; None for none.
+        @throws ValueError The model lacks a joint named in cfg.
+        """
         self.model = model
         self.data = mujoco.MjData(model)
         self.cfg = cfg
@@ -235,6 +276,9 @@ class MujocoGo2:
         self.reset()
 
     def reset(self) -> None:
+        """
+        @brief Put the robot at INIT_BASE_HEIGHT, upright, in the default joint pose.
+        """
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[0:3] = [0.0, 0.0, INIT_BASE_HEIGHT]
         self.data.qpos[3:7] = [1.0, 0.0, 0.0, 0.0]
@@ -245,23 +289,47 @@ class MujocoGo2:
 
     @property
     def quat_wxyz(self) -> tuple[float, float, float, float]:
+        """
+        @brief Base orientation.
+
+        @return Quaternion (w, x, y, z).
+        """
         return tuple(float(v) for v in self.data.qpos[3:7])
 
     @property
     def base_height(self) -> float:
+        """
+        @brief Base height above the world origin.
+
+        @return Height in m.
+        """
         return float(self.data.qpos[2])
 
     def lin_vel_b(self) -> tuple[float, float, float]:
+        """
+        @brief Linear velocity of the base frame origin, in the base frame.
+
+        @return (vx, vy, vz) in m/s.
+        """
         # Free joint: qvel[0:3] is world-frame linear velocity, qvel[3:6] body-frame angular velocity.
         return deploy_real.quat_rotate_inverse_wxyz(self.quat_wxyz, tuple(float(v) for v in self.data.qvel[0:3]))
 
     def ang_vel_b(self) -> tuple[float, float, float]:
+        """
+        @brief Angular velocity of the base, in the base frame.
+
+        @return (wx, wy, wz) in rad/s.
+        """
         return tuple(float(v) for v in self.data.qvel[3:6])
 
     def lin_vel_com_b(self) -> tuple[float, float, float]:
-        """Velocity of the base body's CENTER OF MASS in the base frame -- what Isaac Lab's `base_lin_vel`
-        observation is (`root_lin_vel_b` -> `root_com_lin_vel_b`). `lin_vel_b()` above is the body-frame ORIGIN
-        velocity (MuJoCo free-joint qvel); they differ by omega x r(origin->COM). Trace/diagnostic use only."""
+        """
+        @brief Velocity of the base body's CENTER OF MASS in the base frame -- what Isaac Lab's `base_lin_vel`
+        observation is (`root_lin_vel_b` -> `root_com_lin_vel_b`). `lin_vel_b()` above is the body-frame ORIGIN velocity
+        (MuJoCo free-joint qvel); they differ by omega x r(origin->COM). Trace/diagnostic use only.
+
+        @return (vx, vy, vz) in m/s.
+        """
         qvel = self.data.qvel
         r_world = self.data.xipos[self.base_id] - self.data.xpos[self.base_id]
         omega_world = self.data.xmat[self.base_id].reshape(3, 3) @ qvel[3:6]
@@ -269,7 +337,11 @@ class MujocoGo2:
         return deploy_real.quat_rotate_inverse_wxyz(self.quat_wxyz, tuple(float(v) for v in v_com_world))
 
     def foot_normal_forces(self) -> np.ndarray:
-        """Normal contact force on each foot (FL, FR, RL, RR) against the floor, in N."""
+        """
+        @brief Normal contact force on each foot (FL, FR, RL, RR) against the floor, in N.
+
+        @return Array of 4 forces in N.
+        """
         forces = np.zeros(4)
         force = np.zeros(6)
         for i in range(self.data.ncon):
@@ -281,7 +353,11 @@ class MujocoGo2:
         return forces
 
     def to_robot_state(self) -> deploy_real.LatestRobotState:
-        """MuJoCo state packed exactly like a LowState/SportModeState message would leave it (SDK motor order)."""
+        """
+        @brief MuJoCo state packed exactly like a LowState/SportModeState message would leave it (SDK motor order).
+
+        @return A ready LatestRobotState.
+        """
         state = deploy_real.LatestRobotState(len(self.cfg.sdk_joint_order))
         state.joint_pos = [float(v) for v in self.data.qpos[self.qpos_adr_sdk]]
         state.joint_vel = [float(v) for v in self.data.qvel[self.dof_adr_sdk]]
@@ -295,11 +371,15 @@ class MujocoGo2:
     # --- actuation -----------------------------------------------------------------------------------------
 
     def dc_motor_torque(self, target_isaac: np.ndarray) -> np.ndarray:
-        """Isaac Lab IdealPDActuator.compute + DCMotor._clip_effort, for one physics step.
+        """
+        @brief Isaac Lab IdealPDActuator.compute + DCMotor._clip_effort, for one physics step.
 
-        Mirrors isaaclab/actuators/actuator_pd.py exactly, including two details that are easy to get wrong:
+        @details Mirrors isaaclab/actuators/actuator_pd.py exactly, including two details that are easy to get wrong:
         the joint velocity is pre-clipped to `vel_at_effort_lim`, and only the outer side of each bound is
         clipped, so above `velocity_limit` max_effort goes negative and the motor is forced to brake.
+
+        @param target_isaac Joint position targets in Isaac joint order (rad).
+        @return Clipped joint torques in Isaac joint order (Nm).
         """
         q = self.data.qpos[self.qpos_adr_isaac]
         qd = self.data.qvel[self.dof_adr_isaac]
@@ -310,6 +390,11 @@ class MujocoGo2:
         return np.clip(tau, min_effort, max_effort)
 
     def step(self, target_isaac: np.ndarray) -> None:
+        """
+        @brief Advance one control step: DECIMATION physics steps holding the same joint targets.
+
+        @param target_isaac Joint position targets in Isaac joint order (rad).
+        """
         for _ in range(DECIMATION):
             tau = self.dc_motor_torque(target_isaac)
             self.last_tau = tau
@@ -323,6 +408,11 @@ class MujocoGo2:
     # --- termination ---------------------------------------------------------------------------------------
 
     def fallen(self) -> str | None:
+        """
+        @brief Check the training termination conditions.
+
+        @return Why the robot counts as fallen (non-finite state, too low, or base/arm on the ground), or None.
+        """
         if not np.all(np.isfinite(self.data.qpos)) or not np.all(np.isfinite(self.data.qvel)):
             return "non-finite state"
         if self.base_height < FALL_MIN_HEIGHT:
@@ -348,6 +438,10 @@ class MujocoGo2:
 
 @dataclass
 class SegmentStats:
+    """
+    @brief Running squared errors, falls, peak torque and mean target of one segment.
+    """
+
     name: str
     sq_err: dict[str, float] = field(default_factory=lambda: dict.fromkeys(METRIC_NAMES, 0.0))
     samples: int = 0
@@ -356,14 +450,29 @@ class SegmentStats:
     target_sum: np.ndarray = field(default_factory=lambda: np.zeros(12))  # Isaac order, rad
 
     def add_target(self, target: np.ndarray) -> None:
+        """
+        @brief Accumulate one step's joint targets, for the mean target offset.
+
+        @param target Joint targets in Isaac order (rad).
+        """
         self.target_sum += target
 
     def add(self, errors: dict[str, float]) -> None:
+        """
+        @brief Accumulate one steady-state step's errors.
+
+        @param errors {metric name: error}.
+        """
         for k, v in errors.items():
             self.sq_err[k] += v * v
         self.samples += 1
 
     def rms(self) -> dict[str, float]:
+        """
+        @brief RMS of each metric over the accumulated steps.
+
+        @return {metric name: RMS}; NaN when no step was accumulated.
+        """
         return {k: math.sqrt(v / self.samples) if self.samples else float("nan") for k, v in self.sq_err.items()}
 
 
@@ -371,6 +480,15 @@ def print_summary(
     stats: list[SegmentStats], policy_path: str, nominal_height: float,
     default_isaac: np.ndarray, joint_names: list[str],
 ) -> None:
+    """
+    @brief Print the per-segment RMS errors, falls, peak torque and largest mean target offset.
+
+    @param stats One SegmentStats per segment.
+    @param policy_path Policy that ran, for the title.
+    @param nominal_height Height used when a segment commands none (m).
+    @param default_isaac Default joint pose in Isaac order (rad).
+    @param joint_names Joint names in Isaac order.
+    """
     print(f"\n[SUMMARY] policy={policy_path} nominal_height={nominal_height:.3f} m")
     print(f"  steady-state RMS error (first {SEGMENT_SETTLE_S:.1f} s of each segment excluded)")
     print("  height error is actual vs. the COMMANDED height (nominal_height when a segment commands none)")
@@ -390,12 +508,18 @@ def print_summary(
 
 
 def close_viewer(viewer, viewer_threads: set[threading.Thread], timeout_s: float = 5.0) -> None:
-    """Close the passive viewer and wait for its render thread to exit.
+    """
+    @brief Close the passive viewer and wait for its render thread to exit.
 
+    @details
     `Handle.close()` only requests an exit; the viewer's daemon thread keeps rendering for a moment and then tears
     down its GL context. Returning straight away lets interpreter shutdown run glfw's atexit `glfw.terminate()`
     while that thread is still inside GLFW, which segfaults (reproduced in the container, faulthandler trace in
     mujoco/viewer.py `_launch_internal` vs glfw `terminate`). Joining the thread first removes the race.
+
+    @param viewer Passive viewer handle.
+    @param viewer_threads The viewer's render threads to join.
+    @param timeout_s Seconds to wait for each thread.
     """
     viewer.close()
     for thread in viewer_threads:
@@ -408,6 +532,11 @@ def close_viewer(viewer, viewer_threads: set[threading.Thread], timeout_s: float
 
 
 def parse_args():
+    """
+    @brief Parse the sim2sim command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Run an exported Go2 policy in MuJoCo (sim2sim).")
     parser.add_argument("--config", default=os.path.join(_SRC_DIR, "deploy", "profiles", "go2_locomotion.yaml"))
     parser.add_argument("--policy", default=None, help="Exported policy.pt (default: policy_path in --config).")
@@ -514,6 +643,9 @@ def parse_args():
 
 
 def main():
+    """
+    @brief CLI entry point: run the scenario with the policy in MuJoCo, print the summary and save traces.
+    """
     args = parse_args()
 
     global ARMATURE

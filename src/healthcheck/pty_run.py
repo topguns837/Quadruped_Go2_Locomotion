@@ -3,14 +3,16 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Run a command in a pseudo-terminal and type into it when it prints something: lets the health check exercise the
+r"""
+@brief Run a command in a pseudo-terminal and type into it when it prints something: lets the health check exercise the
 interactive paths (SPACE-to-confirm prompts, Ctrl+C handling) that need a real terminal.
 
+@details
     python pty_run.py [--once PATTERN KEYS]... [--auto PATTERN KEYS]... [--delay S] [--timeout S] -- CMD [ARGS...]
 
 ``--once``  type KEYS the first time PATTERN (a regex) appears in the output.
 ``--auto``  type KEYS every time PATTERN appears again (e.g. every "Press SPACE" prompt).
-KEYS accepts the escapes \\n, \\t, \\x03 (Ctrl+C) and the word SPACE. Keys are typed ``--delay`` seconds (default 0.6)
+KEYS accepts the escapes \n, \t, \x03 (Ctrl+C) and the word SPACE. Keys are typed ``--delay`` seconds (default 0.6)
 after the pattern, because the program may flush pending input right after printing its prompt.
 The command's output is copied to stdout; the exit code is the command's (124 on timeout).
 """
@@ -28,10 +30,22 @@ import time
 
 
 def decode_keys(text: str) -> bytes:
+    """
+    @brief Turn a KEYS argument into bytes: SPACE becomes a space and backslash escapes are decoded.
+
+    @param text KEYS text from the command line.
+    @return Bytes to type.
+    """
     return text.replace("SPACE", " ").encode().decode("unicode_escape").encode("latin-1")
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    @brief Run the command after -- in a pseudo-terminal, typing the given keys when its output matches.
+
+    @param argv Arguments; None reads sys.argv.
+    @return The command's exit code, 124 on timeout, 2 on bad arguments.
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--" not in argv:
         print("pty_run.py: missing '--' before the command", file=sys.stderr)

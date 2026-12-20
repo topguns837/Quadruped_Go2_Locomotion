@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Read-only probe of the robot's motion-service state, per-motor state, and handheld-controller buttons.
+"""
+@brief Read-only probe of the robot's motion-service state, per-motor state, and handheld-controller buttons.
 
-Cannot move the robot: it only calls MotionSwitcherClient.CheckMode() (a query -- never SelectMode or
+@details Cannot move the robot: it only calls MotionSwitcherClient.CheckMode() (a query -- never SelectMode or
 ReleaseMode), and never imports a LowCmd publisher or SportClient. Safe to run at any point, including while
 the robot is standing in normal sport mode.
 
@@ -32,6 +33,11 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Read-only motion-service / motor / controller probe.")
     parser.add_argument("--config", type=str, default="src/deploy/profiles/go2_locomotion.yaml")
     parser.add_argument("--network_interface", type=str, default=None, help="Overrides the config file's value.")
@@ -43,6 +49,9 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Print the active motion mode and watch the motors and controller buttons; sends no commands.
+    """
     args = parse_args()
     cfg = dr.load_config(args.config, args.network_interface)
 
@@ -51,6 +60,11 @@ def main():
     latest = {}
 
     def _on_low_state(msg: LowState_):
+        """
+        @brief rt/lowstate callback: keep the latest message.
+
+        @param msg LowState_ message.
+        """
         latest["msg"] = msg
 
     sub = ChannelSubscriber("rt/lowstate", LowState_)

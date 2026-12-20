@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Extended command generator with pitch (lean) command for quadruped locomotion."""
+"""
+@brief Extended command generator with pitch (lean) command for quadruped locomotion.
+"""
 
 from __future__ import annotations
 
@@ -32,9 +34,10 @@ if TYPE_CHECKING:
 
 # Step 1: Define the command class first (no forward reference issues)
 class UniformVelocityCommandWithPitch(UniformVelocityCommand):
-    """Command generator that extends UniformVelocityCommand with target pitch, lean and base height.
+    """
+    @brief Command generator that extends UniformVelocityCommand with target pitch, lean and base height.
 
-    The command buffer has shape (num_envs, 6) with components:
+    @details The command buffer has shape (num_envs, 6) with components:
     [lin_vel_x, lin_vel_y, ang_vel_z, target_pitch, target_lean, target_height]
 
     Height is a command and a reward target, never an observation of the ACTUAL height: the policy sees the
@@ -49,6 +52,12 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
     """
 
     def __init__(self, cfg, env: ManagerBasedEnv):
+        """
+        @brief Widen the parent's 3-value command buffer to 6 values, with height starting at the nominal stance.
+
+        @param cfg Command config (UniformVelocityCommandCfgWithPitch).
+        @param env The environment.
+        """
         super().__init__(cfg, env)
         # Extend command buffer from (N, 3) to (N, 6): [vx, vy, wz, pitch, lean, height]
         new_cmd = torch.zeros(self.num_envs, 6, device=self.device)
@@ -90,14 +99,26 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
 
     @property
     def command(self) -> torch.Tensor:
-        """The desired base command. Shape is (num_envs, 6).
+        """
+        @brief The desired base command. Shape is (num_envs, 6).
 
-        Components: [lin_vel_x, lin_vel_y, ang_vel_z, target_pitch, target_lean, target_height]
+        @details Components: [lin_vel_x, lin_vel_y, ang_vel_z, target_pitch, target_lean, target_height]
+
+        @return The live command buffer, shape (num_envs, 6).
         """
         return self.vel_command_b
 
     def _resample_command(self, env_ids):
         # Sample base velocities via parent (this also re-rolls is_standing_env and zeroes standing envs)
+        """
+        @brief Draw new velocity, pitch, lean and height targets for the given environments.
+
+        @details A fraction of the moving environments (rel_low_speed_envs) get their linear velocity redrawn in a
+        small band around zero, so slow walking is well represented. Standing environments keep zero
+        velocity, pitch and lean but still get a height.
+
+        @param env_ids Environments whose command is resampled.
+        """
         super()._resample_command(env_ids)
         # Low-speed oversampling: resample a random fraction of the NON-standing envs' lin_vel_x/y into a
         # small band so the near-zero regime is dense, not the sparse tail of the uniform range. Standing
@@ -149,23 +170,30 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
 
 
     def enable_manual_override(self):
-        """Switch from automatic resampling to a fixed, externally-set command (see set_manual_command).
+        """
+        @brief Switch from automatic resampling to a fixed, externally-set command (see set_manual_command).
 
-        Used by play.py's --manual_commands mode. _resample_command may still fire on its usual timer, but
+        @details Used by play.py's --manual_commands mode. _resample_command may still fire on its usual timer, but
         once manual_override is on, _update_command no longer reads anything it wrote, so it's harmless.
         """
         self.manual_override = True
 
     def set_manual_command(self, values: list[float]):
-        """Set the exact [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean, height] command for every env.
+        """
+        @brief Set the exact [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean, height] command for every env.
 
-        A 5-value list (no height) keeps the nominal stance height, so older callers still work.
+        @details A 5-value list (no height) keeps the nominal stance height, so older callers still work.
+
+        @param values [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean] or the same plus height.
+        @throws ValueError values does not have 5 or 6 entries.
         """
         values = pad_command(values, self.cfg.nominal_height)
         self.manual_command = torch.tensor(values, device=self.device, dtype=torch.float32)
 
     def _update_command(self):
-        """Post-processes the velocity, pitch, lean and height commands."""
+        """
+        @brief Post-processes the velocity, pitch, lean and height commands.
+        """
         if self.manual_override:
             self.vel_command_b[:] = self.manual_command
             return
@@ -183,7 +211,9 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         self.vel_command_b[:, 5] = self.target_height
 
     def _update_metrics(self):
-        """Extends the base tracking-error metrics with the raw commanded values themselves."""
+        """
+        @brief Extends the base tracking-error metrics with the raw commanded values themselves.
+        """
         super()._update_metrics()
         max_command_time = self.cfg.resampling_time_range[1]
         max_command_step = max_command_time / self._env.step_dt
@@ -206,6 +236,11 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         self.metrics["actual_lean"] += current_lean / max_command_step
 
     def _set_debug_vis_impl(self, debug_vis: bool):
+        """
+        @brief Create and show the pitch and lean arrow markers next to the parent's velocity arrows.
+
+        @param debug_vis Whether debug markers are enabled.
+        """
         super()._set_debug_vis_impl(debug_vis)
         if debug_vis and self.cfg.ranges.ang_pos_y is not None:
             if not hasattr(self, "cmd_pitch_visualizer"):
@@ -217,6 +252,11 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
             self.cmd_lean_visualizer.set_visibility(True)
 
     def _debug_vis_callback(self, event):
+        """
+        @brief Per-frame marker update: velocity arrows from the parent, then the pitch and lean arrows.
+
+        @param event Kit update event (unused beyond passing to the parent).
+        """
         if not self.robot.is_initialized:
             return
         # This override previously shadowed the base class's own _debug_vis_callback entirely, which is
@@ -265,11 +305,18 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         heading_quat: torch.Tensor,
         axis: str,
     ):
-        """Poses `visualizer`'s arrow at `pos_w`, rotated by `angle_rad` about the pitch (Y) or lean/roll
-        (X) axis *in the robot's current heading frame* (`heading_quat`, yaw-only), then transformed into
-        world frame -- so the arrow points along wherever the robot is currently facing, tilted by
-        `angle_rad`, instead of always pointing along a fixed world axis. Arrow length scales with the
-        angle's magnitude."""
+        """
+        @brief Poses `visualizer`'s arrow at `pos_w`, rotated by `angle_rad` about the pitch (Y) or lean/roll (X) axis
+        *in the robot's current heading frame* (`heading_quat`, yaw-only), then transformed into world frame -- so the
+        arrow points along wherever the robot is currently facing, tilted by `angle_rad`, instead of always pointing
+        along a fixed world axis. Arrow length scales with the angle's magnitude.
+
+        @param visualizer Marker set holding the arrow.
+        @param pos_w Arrow positions in the world frame, shape (num_envs, 3).
+        @param angle_rad Commanded angle per env (rad).
+        @param heading_quat Yaw-only orientation of each robot, shape (num_envs, 4).
+        @param axis "pitch" rotates about Y; anything else is lean (about X).
+        """
         if axis == "pitch":
             local_quat = math_utils.quat_from_euler_xyz(
                 torch.zeros_like(angle_rad), angle_rad, torch.zeros_like(angle_rad)
@@ -289,9 +336,10 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
 # Step 2: Now the config can reference the already-defined command class
 @configclass
 class UniformVelocityCommandCfgWithPitch(_UVCCfg):
-    """Configuration for the uniform velocity command generator with pitch and lean.
+    """
+    @brief Configuration for the uniform velocity command generator with pitch and lean.
 
-    The command comprises of:
+    @details The command comprises of:
     - Linear velocity in x and y direction (m/s)
     - Angular velocity around z-axis (rad/s)
     - Target pitch angle (rad)
@@ -323,7 +371,9 @@ class UniformVelocityCommandCfgWithPitch(_UVCCfg):
 
     @configclass
     class Ranges:
-        """Extended uniform distribution ranges for velocity and pitch commands."""
+        """
+        @brief Extended uniform distribution ranges for velocity and pitch commands.
+        """
 
         lin_vel_x: tuple[float, float] = MISSING
         """Range for the linear-x velocity command (in m/s)."""
@@ -390,27 +440,23 @@ class UniformVelocityCommandCfgWithPitch(_UVCCfg):
 
 
 def get_pitch_command(env, command_name: str) -> torch.Tensor:
-    """Get the target pitch command from the command manager.
+    """
+    @brief Get the target pitch command from the command manager.
 
-    Args:
-        env: The environment.
-        command_name: The name of the command to query.
-
-    Returns:
-        The target pitch command tensor of shape (num_envs,).
+    @param env The environment.
+    @param command_name The name of the command to query.
+    @return The target pitch command tensor of shape (num_envs,).
     """
     cmd = env.command_manager.get_command(command_name)
     return cmd[:, 3]
 
 def get_lean_command(env, command_name: str) -> torch.Tensor:
-    """Get the target lean command from the command manager.
+    """
+    @brief Get the target lean command from the command manager.
 
-    Args:
-        env: The environment.
-        command_name: The name of the command to query.
-
-    Returns:
-        The target lean command tensor of shape (num_envs,).
+    @param env The environment.
+    @param command_name The name of the command to query.
+    @return The target lean command tensor of shape (num_envs,).
     """
     cmd = env.command_manager.get_command(command_name)
     return cmd[:, 4]

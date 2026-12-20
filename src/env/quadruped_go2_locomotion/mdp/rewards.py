@@ -3,6 +3,13 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+"""
+@brief Custom reward and penalty terms for Go2 locomotion: tracking, posture, gait, smoothness and stand-still.
+
+@details Each term follows the Isaac Lab MDP pattern, returns a (num_envs,) tensor, and is registered with
+its weight in RewardsCfg (env_cfg.py). Most terms also log their value to step_diagnostics.log.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -22,7 +29,14 @@ if TYPE_CHECKING:
 
 
 def joint_pos_target_l2(env: ManagerBasedRLEnv, target: float, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Penalize joint position deviation from a target value."""
+    """
+    @brief Penalize joint position deviation from a target value.
+
+    @param env The environment.
+    @param target Target joint angle (rad).
+    @param asset_cfg Robot and joints to check.
+    @return Sum of squared deviations per env.
+    """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
     # wrap the joint positions to (-pi, pi)
@@ -37,10 +51,17 @@ def track_pitch_exp(
     command_name: str,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Reward tracking of target pitch (lean) angle using exponential kernel.
+    """
+    @brief Reward tracking of target pitch (lean) angle using exponential kernel.
 
-    The target pitch angle is commanded by the 4th component of the command buffer
+    @details The target pitch angle is commanded by the 4th component of the command buffer
     (index 3). Positive values lean forward, negative values lean backward.
+
+    @param env The environment.
+    @param std Kernel width (rad); a smaller value demands tighter tracking.
+    @param command_name Command term to read (base_velocity).
+    @param asset_cfg The robot to read.
+    @return exp(-(pitch error)^2 / std^2) per env, in (0, 1].
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -62,10 +83,17 @@ def track_lean_exp(
     command_name: str,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Reward tracking of target lean angle using exponential kernel.
+    """
+    @brief Reward tracking of target lean angle using exponential kernel.
 
-    The target lean angle is commanded by the 5th component of the command buffer
+    @details The target lean angle is commanded by the 5th component of the command buffer
     (index 4). Positive values lean right, negative values lean left.
+
+    @param env The environment.
+    @param std Kernel width (rad); a smaller value demands tighter tracking.
+    @param command_name Command term to read (base_velocity).
+    @param asset_cfg The robot to read.
+    @return exp(-(lean error)^2 / std^2) per env, in (0, 1].
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -90,8 +118,10 @@ def base_height_l1_pitch(
     lean_sensitivity: float = 0.08,
     max_penalty: float = 2.0,
 ) -> torch.Tensor:
-    """Height penalty toward a fixed default stance height, with a small pitch/lean allowance.
+    """
+    @brief Height penalty toward a fixed default stance height, with a small pitch/lean allowance.
 
+    @details
     **L1 (absolute error), not L2.** A quadratic height penalty is flat near zero error -- at -4 weight a
     ~10 cm droop logged only ~0.04/s against ~+14/s of tracking rewards, so the policy knelt (front legs
     folded, base low) nearly for free, and raising the weight enough to bite at 5 cm made normal transients
@@ -111,16 +141,17 @@ def base_height_l1_pitch(
     the `terrain_out_of_bounds` termination; this clamp only bounds the damage. max_penalty=2.0 saturates at
     a 2 m height error, far beyond any normal operation.
 
-    Args:
-        command_name: Name of the command to read the current pitch/lean from.
-        target_height: Fallback stance height (m), used ONLY when the command has no height component. Should
-            match the default joint pose's natural standing height so this reward doesn't fight
-            joint_deviation_l1.
-        pitch_sensitivity: How much target height increases per radian of commanded pitch.
-            A value of 0.15 means ~15cm higher target per radian of pitch.
-        lean_sensitivity: How much target height increases per radian of commanded lean.
-            A value of 0.08 means ~8cm higher target per radian of lean.
-        max_penalty: Upper bound on the squared error (m^2), see above.
+    @param env The environment.
+    @param command_name Name of the command to read the current pitch/lean from.
+    @param target_height Fallback stance height (m), used ONLY when the command has no height component. Should match
+    the default joint pose's natural standing height so this reward doesn't fight joint_deviation_l1.
+    @param asset_cfg The robot to read.
+    @param pitch_sensitivity How much target height increases per radian of commanded pitch. A value of 0.15 means ~15cm
+    higher target per radian of pitch.
+    @param lean_sensitivity How much target height increases per radian of commanded lean. A value of 0.08 means ~8cm
+    higher target per radian of lean.
+    @param max_penalty Upper bound on the absolute height error (m), see above.
+    @return Absolute height error per env (m), at most max_penalty.
     """
 
     # extract the used quantities (to enable type-hinting)
@@ -144,9 +175,10 @@ def foot_sliding_exp(
     contact_threshold: float = 0.5,
     foot_radius: float = 0.022,
 ) -> torch.Tensor:
-    """Penalize foot sliding using an exponential kernel.
+    """
+    @brief Penalize foot sliding using an exponential kernel.
 
-    For each foot body in contact with the ground (contact force magnitude
+    @details For each foot body in contact with the ground (contact force magnitude
     exceeds ``contact_threshold``), computes the horizontal world-frame velocity of the
     foot's contact point (sphere centre velocity corrected for rolling, radius ``foot_radius``). Returns a penalty value between 0 (no sliding) and ~1 (fast sliding).
     Non-contacted feet contribute 0 penalty (no penalty during the swing phase).
@@ -154,21 +186,21 @@ def foot_sliding_exp(
     The returned value is a **penalty** (positive = bad). It is multiplied by ``weight < 0``
     in the reward config so the total contribution is negative when sliding.
 
-    Args:
-        std: Standard deviation for the exponential kernel. Controls how quickly the
-            penalty grows with sliding speed. Use ``sqrt(0.04)`` (= 0.2) as a starting
-            point -- a foot sliding at 0.2 m/s gives penalty ``1 - exp(-1)`` ~ 0.63.
-        sensor_cfg: Contact sensor configuration. The sensor must monitor all robot
-            bodies so that body indices align between the sensor and the articulation.
-            Commonly the same ``SceneEntityCfg`` used by ``undesired_contacts``.
-        asset_cfg: Articulation configuration for the robot. Used to access body COM
-            velocities. Defaults to the "robot" asset.
-        feet_body_names: **Required**. List of rigid-body names for the foot end-effectors.
-            These names must match the body names in the articulation (case-sensitive).
-            Typical Go2 values: ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
-        contact_threshold: Minimum contact force magnitude (N) for a body to be
-            considered in contact with the ground.
-        foot_radius: Foot collision-sphere radius (m), 0.022 in Unitree's go2_description.
+    @param env The environment.
+    @param std Standard deviation for the exponential kernel. Controls how quickly the penalty grows with sliding speed.
+    Use ``sqrt(0.04)`` (= 0.2) as a starting point -- a foot sliding at 0.2 m/s gives penalty ``1 - exp(-1)`` ~ 0.63.
+    @param sensor_cfg Contact sensor configuration. The sensor must monitor all robot bodies so that body indices align
+    between the sensor and the articulation. Commonly the same ``SceneEntityCfg`` used by ``undesired_contacts``.
+    @param asset_cfg Articulation configuration for the robot. Used to access body COM velocities. Defaults to the
+    "robot" asset.
+    @param feet_body_names **Required**. List of rigid-body names for the foot end-effectors. These names must match the
+    body names in the articulation (case-sensitive). Typical Go2 values: ``["FL_foot", "FR_foot", "RL_foot",
+    "RR_foot"]``.
+    @param contact_threshold Minimum contact force magnitude (N) for a body to be considered in contact with the ground.
+    @param foot_radius Foot collision-sphere radius (m), 0.022 in Unitree's go2_description.
+    @return Mean per-foot sliding penalty per env, in [0, 1).
+    @throws ValueError feet_body_names is not given.
+    @throws RuntimeError A resolved foot index is outside the articulation's bodies.
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -254,9 +286,10 @@ def foot_lift_exp(
     command_name: str = "base_velocity",
     gate_on_velocity_command: bool = False,
 ) -> torch.Tensor:
-    """Reward feet that are lifted to at least ``min_height`` when not in contact.
+    """
+    @brief Reward feet that are lifted to at least ``min_height`` when not in contact.
 
-    For each foot body that is **not** in contact with the ground, checks its COM
+    @details For each foot body that is **not** in contact with the ground, checks its COM
     height in the world frame. Returns a reward value between 0 (below threshold)
     and ~1 (well above threshold) using an exponential kernel.
 
@@ -264,28 +297,27 @@ def foot_lift_exp(
     cannot reward stepping by itself. See GaitDiagonalCoordination for the term that does.
     It is neutral for contacted feet so it does not conflict with the foot sliding penalty.
 
-    Args:
-        std: Standard deviation for the exponential kernel. Controls how quickly the
-            reward decays as height drops below ``min_height``. Use ``sqrt(0.01)``
-            (= 0.1) as a starting point -- reward drops to ``exp(-1)`` ~ 0.37
-            when the foot is 10 cm below threshold.
-        sensor_cfg: Contact sensor configuration. The sensor must monitor all robot
-            bodies so that body indices align between the sensor and the articulation.
-            Commonly the same ``SceneEntityCfg`` used by ``undesired_contacts``.
-        asset_cfg: Articulation configuration for the robot. Used to access foot
-            positions. Defaults to the "robot" asset.
-        feet_body_names: **Required**. List of rigid-body names for the foot
-            end-effectors. Typical Go2 values:
-            ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
-        min_height: Minimum COM height (in meters) above the ground at which a foot
-            begins to earn reward. Defaults to 0.05 (5 cm).
-        contact_threshold: Minimum contact force magnitude (N) for a body to be
-            considered in contact with the ground.
-        command_name: Command term read by the gate below.
-        gate_on_velocity_command: When True the result is multiplied by 1 only while a linear or angular velocity is
-            commanded (lin_x, lin_y or ang_z non-zero) and is exactly 0 otherwise, so a standing or pitch/lean-only
-            command is never paid for foot lift. Off by default so profiles trained before the gate existed reproduce.
-            Note ``min_height`` is compared with the foot sphere CENTRE (0.022 m on the ground), not the sole.
+    @param env The environment.
+    @param std Standard deviation for the exponential kernel. Controls how quickly the reward decays as height drops
+    below ``min_height``. Use ``sqrt(0.01)`` (= 0.1) as a starting point -- reward drops to ``exp(-1)`` ~ 0.37 when the
+    foot is 10 cm below threshold.
+    @param sensor_cfg Contact sensor configuration. The sensor must monitor all robot bodies so that body indices align
+    between the sensor and the articulation. Commonly the same ``SceneEntityCfg`` used by ``undesired_contacts``.
+    @param asset_cfg Articulation configuration for the robot. Used to access foot positions. Defaults to the "robot"
+    asset.
+    @param feet_body_names **Required**. List of rigid-body names for the foot end-effectors. Typical Go2 values:
+    ``["FL_foot", "FR_foot", "RL_foot", "RR_foot"]``.
+    @param min_height Minimum COM height (in meters) above the ground at which a foot begins to earn reward. Defaults to
+    0.05 (5 cm).
+    @param contact_threshold Minimum contact force magnitude (N) for a body to be considered in contact with the ground.
+    @param command_name Command term read by the gate below.
+    @param gate_on_velocity_command When True the result is multiplied by 1 only while a linear or angular velocity is
+    commanded (lin_x, lin_y or ang_z non-zero) and is exactly 0 otherwise, so a standing or pitch/lean-only command is
+    never paid for foot lift. Off by default so profiles trained before the gate existed reproduce. Note ``min_height``
+    is compared with the foot sphere CENTRE (0.022 m on the ground), not the sole.
+    @return Mean per-foot reward per env, in [0, 1]; feet in contact score 1, and the result is 0 where the gate is off.
+    @throws ValueError feet_body_names is not given.
+    @throws RuntimeError A resolved foot index is outside the articulation's bodies.
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -402,19 +434,22 @@ def hip_crossing_l2(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     threshold: float = 0.4,
 ) -> torch.Tensor:
-    """Penalize lateral hip rotation that leads to leg crossing the midline.
+    """
+    @brief Penalize lateral hip rotation that leads to leg crossing the midline.
 
-    Each hip_roll joint controls the lateral swing of one leg. When the hip_roll
+    @details Each hip_roll joint controls the lateral swing of one leg. When the hip_roll
     angle is large in magnitude, the leg swings far to the side and risks crossing
     the robot's midline, which degrades gait stability. This reward applies an L2
     penalty scaled so that it only activates once the joint exceeds *threshold*
     radians.
 
-    Args:
-        joint_ids: Indices of the hip_roll joints (one per leg). Must match the
-            order used by the policy's observation vector.
-        threshold: Hip-roll magnitude at which the penalty begins to rise. Below
-            this value the reward is zero; above it grows quadratically.
+    @param env The environment.
+    @param joint_ids Indices of the hip_roll joints (one per leg). Must match the order used by the policy's observation
+    vector.
+    @param asset_cfg The robot to read.
+    @param threshold Hip-roll magnitude at which the penalty begins to rise. Below this value the reward is zero; above
+    it grows quadratically.
+    @return Sum over the hip joints of the squared excess above threshold, per env.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     hip_angles = asset.data.joint_pos[:, joint_ids]
@@ -424,12 +459,18 @@ def hip_crossing_l2(
     return penalty
 
 def _motion_blend(env: ManagerBasedRLEnv, command_name: str, cmd_scale: float) -> torch.Tensor:
-    """Smooth moving-vs-standing weight w in [0, 1], from the COMMAND only (never the robot's own motion).
+    """
+    @brief Smooth moving-vs-standing weight w in [0, 1], from the COMMAND only (never the robot's own motion).
 
-    w = clamp(max(|v_xy| / cmd_scale, |w_z| / cmd_scale), 0, 1): exactly 0 for a zero command, 1 once the
+    @details w = clamp(max(|v_xy| / cmd_scale, |w_z| / cmd_scale), 0, 1): exactly 0 for a zero command, 1 once the
     command reaches cmd_scale m/s (or rad/s). Gait terms are scaled by w and stand-still by 1 - w, so the
     robot is never rewarded for trotting when told to stand, while tiny non-zero commands (continuous
     sampling, heading-controller yaw) get a graded rather than all-or-nothing target.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param cmd_scale Command magnitude (m/s or rad/s) at which w reaches 1.
+    @return w per env, in [0, 1].
     """
     cmd = env.command_manager.get_command(command_name)
     speed = torch.maximum(torch.norm(cmd[:, :2], dim=-1), torch.abs(cmd[:, 2]))
@@ -446,21 +487,36 @@ _CMD_EPS = 1e-2
 
 
 def _velocity_commanded(env: ManagerBasedRLEnv, command_name: str, eps: float = _CMD_EPS) -> torch.Tensor:
-    """True per env when any of lin_x / lin_y / ang_z is commanded non-zero."""
+    """
+    @brief True per env when any of lin_x / lin_y / ang_z is commanded non-zero.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param eps Smallest command magnitude that counts as commanded (0.01 = the manual slider's resolution).
+    @return Boolean tensor (num_envs,).
+    """
     cmd = env.command_manager.get_command(command_name)
     return (cmd[:, :3].abs() > eps).any(dim=-1)
 
 
 def _any_commanded(env: ManagerBasedRLEnv, command_name: str, eps: float = _CMD_EPS) -> torch.Tensor:
-    """True per env when any of lin_x / lin_y / ang_z / pitch / lean is commanded non-zero."""
+    """
+    @brief True per env when any of lin_x / lin_y / ang_z / pitch / lean is commanded non-zero.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param eps Smallest command magnitude that counts as commanded (0.01 = the manual slider's resolution).
+    @return Boolean tensor (num_envs,).
+    """
     cmd = env.command_manager.get_command(command_name)
     return (cmd[:, :5].abs() > eps).any(dim=-1)
 
 
 class GaitDiagonalCoordination(ManagerTermBase):
-    """Dense reward for a trot: weight alternating between the FL+RR and FR+RL diagonals.
+    """
+    @brief Dense reward for a trot: weight alternating between the FL+RR and FR+RL diagonals.
 
-    With load share ``F_i / sum(F)`` per foot, ``s = share(FL+RR) - share(FR+RL)`` in [-1, 1]:
+    @details With load share ``F_i / sum(F)`` per foot, ``s = share(FL+RR) - share(FR+RL)`` in [-1, 1]:
     ``|s|`` is instant credit (0 standing on four feet, ~0.3 for a 30% weight shift onto a diagonal, 1 for a
     pure trot stance), and ``1 - |EMA(s)|`` is an alternation factor (~1 when both diagonals take turns, ~0
     when always on one). Pace, bound, airborne and standing all score ~0. Because partial weight shifts earn
@@ -469,6 +525,13 @@ class GaitDiagonalCoordination(ManagerTermBase):
     """
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
+        """
+        @brief Resolve the two diagonal foot pairs on the contact sensor and set up the alternation EMA.
+
+        @param cfg Reward term config; its params give sensor_cfg, diagonal_pairs and ema_time_constant.
+        @param env The environment.
+        @throws ValueError A diagonal pair does not resolve to exactly two sensor bodies.
+        """
         super().__init__(cfg, env)
         sensor = env.scene.sensors[cfg.params["sensor_cfg"].name]
         pairs = cfg.params.get("diagonal_pairs", (("FL_foot", "RR_foot"), ("FR_foot", "RL_foot")))
@@ -480,6 +543,11 @@ class GaitDiagonalCoordination(ManagerTermBase):
         self._alpha = env.step_dt / cfg.params.get("ema_time_constant", 0.5)
 
     def reset(self, env_ids=None):
+        """
+        @brief Clear the alternation EMA for the reset environments.
+
+        @param env_ids Environments being reset; None resets all.
+        """
         if env_ids is None:
             self._ema.zero_()
         else:
@@ -495,6 +563,18 @@ class GaitDiagonalCoordination(ManagerTermBase):
         diagonal_pairs=(("FL_foot", "RR_foot"), ("FR_foot", "RL_foot")),
         ema_time_constant: float = 0.5,
     ) -> torch.Tensor:
+        """
+        @brief Diagonal load-share credit times the alternation factor, given only while a velocity is commanded.
+
+        @param env The environment.
+        @param sensor_cfg Contact sensor covering the feet.
+        @param command_name Command term to read (base_velocity).
+        @param cmd_scale Unused; kept so existing configs still load.
+        @param min_total_force Total diagonal force (N) below which the robot counts as airborne and scores 0.
+        @param diagonal_pairs The two (foot, foot) diagonals; read once in __init__.
+        @param ema_time_constant Time constant (s) of the alternation EMA; read once in __init__.
+        @return Reward per env, in [0, 1].
+        """
         sensor = env.scene.sensors[sensor_cfg.name]
         force = torch.norm(sensor.data.net_forces_w, dim=-1)  # (N, num_sensor_bodies)
         fa = force[:, self._idx_a].sum(dim=1)
@@ -519,8 +599,10 @@ def stand_still_default_pose(
     pose_scale: float = 0.5,
     vel_scale: float = 0.1,
 ) -> torch.Tensor:
-    """Reward standing still -- zero velocity, four feet planted, default joint pose -- when the command is zero.
+    """
+    @brief Reward standing still -- zero velocity, four feet planted, default joint pose -- when the command is zero.
 
+    @details
     ``feet_planted * default_pose * zero_vel``: feet_planted is the fraction of feet with contact force above
     ``contact_threshold`` (lifting any foot loses reward), default_pose is exp(-sum_j (q_j - q0_j)^2 /
     pose_scale) over all joints, and zero_vel is exp(-(vx^2 + vy^2 + yaw_rate^2) / vel_scale) so actually holding
@@ -529,6 +611,16 @@ def stand_still_default_pose(
     term is commanded the reward is 0 and the policy must track that command instead (track_lin / track_ang /
     track_pitch / track_lean do the rewarding). There is no longer a pitch/lean exception -- a commanded
     pitch/lean is a tracking target, not a stand.
+
+    @param env The environment.
+    @param sensor_cfg Contact sensor covering the feet.
+    @param feet_body_names Foot body names on the contact sensor.
+    @param command_name Command term to read (base_velocity).
+    @param asset_cfg The robot to read.
+    @param contact_threshold Contact force (N) above which a foot counts as planted.
+    @param pose_scale Kernel width for the joint-pose error (rad^2).
+    @param vel_scale Kernel width for the planar and yaw velocity error.
+    @return Reward per env, in [0, 1]; 0 whenever any command component is non-zero.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     sensor = env.scene.sensors[sensor_cfg.name]
@@ -545,8 +637,10 @@ def stand_still_default_pose(
 
 
 class action_jerk_l2(ManagerTermBase):
-    """Penalize the second difference of the policy action (jerk): ``sum_j (a_t - 2 a_{t-1} + a_{t-2})^2``.
+    """
+    @brief Penalize the second difference of the policy action (jerk): ``sum_j (a_t - 2 a_{t-1} + a_{t-2})^2``.
 
+    @details
     The first difference (``action_rate_l2``) penalizes any motion, so raising it to kill high-frequency chatter
     also flattens a clean 1-3 Hz trot (it was suppressing foot lift). The second difference instead weights high
     frequencies far more heavily: a smooth trot has small jerk, while a Nyquist (every-other-tick) limit cycle --
@@ -556,16 +650,34 @@ class action_jerk_l2(ManagerTermBase):
     """
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
+        """
+        @brief Start with a zero previous action rate.
+
+        @param cfg Reward term config.
+        @param env The environment.
+        """
         super().__init__(cfg, env)
         self._prev_rate = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
 
     def reset(self, env_ids=None):
+        """
+        @brief Clear the stored action rate for the reset environments.
+
+        @param env_ids Environments being reset; None resets all.
+        """
         if env_ids is None:
             self._prev_rate.zero_()
         else:
             self._prev_rate[env_ids] = 0.0
 
     def __call__(self, env: ManagerBasedRLEnv, max_value: float | None = None) -> torch.Tensor:
+        """
+        @brief Compute the action jerk and store this step's action rate for the next call.
+
+        @param env The environment.
+        @param max_value Upper bound on the returned value; None leaves it unclamped.
+        @return Sum of squared jerk per env.
+        """
         rate = env.action_manager.action - env.action_manager.prev_action
         jerk = rate - self._prev_rate
         self._prev_rate = rate.clone()
@@ -577,20 +689,33 @@ class action_jerk_l2(ManagerTermBase):
 
 
 class joint_torque_rate_l2(ManagerTermBase):
-    """Penalize the rate of change of applied joint torque: ``sum_j (tau_t - tau_{t-1})^2`` (Nm^2 per step^2).
+    """
+    @brief Penalize the rate of change of applied joint torque: ``sum_j (tau_t - tau_{t-1})^2`` (Nm^2 per step^2).
 
+    @details
     Targets actuator chatter directly. On hardware 2026-11-04 the torque-rate RMS was ~6 Nm/s during a clean gait
     but ~184 Nm/s during the buzz (~30x), so a quadratic penalty separates them strongly. Caches the previous
     applied torque (the articulation does not expose a rate).
     """
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
+        """
+        @brief Start with a zero previous applied torque.
+
+        @param cfg Reward term config; params may name the asset_cfg.
+        @param env The environment.
+        """
         super().__init__(cfg, env)
         self._asset_cfg = cfg.params.get("asset_cfg", SceneEntityCfg("robot"))
         asset: Articulation = env.scene[self._asset_cfg.name]
         self._prev_tau = torch.zeros(env.num_envs, asset.data.applied_torque.shape[1], device=env.device)
 
     def reset(self, env_ids=None):
+        """
+        @brief Clear the stored torque for the reset environments.
+
+        @param env_ids Environments being reset; None resets all.
+        """
         if env_ids is None:
             self._prev_tau.zero_()
         else:
@@ -599,6 +724,14 @@ class joint_torque_rate_l2(ManagerTermBase):
     def __call__(
         self, env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"), max_value: float | None = None
     ) -> torch.Tensor:
+        """
+        @brief Compute the change in applied torque and store this step's torque for the next call.
+
+        @param env The environment.
+        @param asset_cfg The robot to read.
+        @param max_value Upper bound on the returned value; None leaves it unclamped.
+        @return Sum of squared torque change per env.
+        """
         asset: Articulation = env.scene[asset_cfg.name]
         tau = asset.data.applied_torque
         rate = tau - self._prev_tau
@@ -617,14 +750,23 @@ def track_lin_vel_xy_exp_rel(
     rel: float = 0.5,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Linear-velocity tracking with a tolerance that scales with the commanded speed.
+    """
+    @brief Linear-velocity tracking with a tolerance that scales with the commanded speed.
 
+    @details
     ``exp(-|v_cmd - v|^2 / s^2)`` with ``s = max(std_floor, rel * |v_cmd|)``. A fixed std (Isaac Lab's
     ``track_lin_vel_xy_exp``) is lenient at low command: with std 0.5 a robot standing still scores 0.70 of the
     reward at a 0.3 m/s command and 0.96 at 0.1, so low-speed walking has almost no gradient and the policy stood
     still below ~0.3 m/s on hardware. With ``rel=0.5`` the tolerance is half the commanded speed: standing scores
     ~0.02 for any command >= 0.2 m/s, while at speed (>= 1 m/s) ``s`` equals the old std of 0.5, so high-speed
     behaviour is unchanged. ``std_floor`` keeps the kernel from collapsing for tiny commands.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param std_floor Smallest kernel width (m/s).
+    @param rel Kernel width as a fraction of the commanded speed.
+    @param asset_cfg The robot to read.
+    @return Reward per env, in (0, 1].
     """
     asset = env.scene[asset_cfg.name]
     cmd = env.command_manager.get_command(command_name)[:, :2]
@@ -640,7 +782,16 @@ def track_ang_vel_z_exp_rel(
     rel: float = 0.5,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Yaw-rate tracking with a tolerance that scales with the commanded rate (see track_lin_vel_xy_exp_rel)."""
+    """
+    @brief Yaw-rate tracking with a tolerance that scales with the commanded rate (see track_lin_vel_xy_exp_rel).
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param std_floor Smallest kernel width (rad/s).
+    @param rel Kernel width as a fraction of the commanded yaw rate.
+    @param asset_cfg The robot to read.
+    @return Reward per env, in (0, 1].
+    """
     asset = env.scene[asset_cfg.name]
     cmd = env.command_manager.get_command(command_name)[:, 2]
     err = torch.square(cmd - asset.data.root_ang_vel_b[:, 2])
@@ -654,8 +805,10 @@ def standing_when_commanded(
     eps: float = _CMD_EPS,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Scale-free, two-sided penalty for not moving at the commanded linear speed (fixes the low-speed dead zone).
+    """
+    @brief Scale-free, two-sided penalty for not moving at the commanded linear speed (fixes the low-speed dead zone).
 
+    @details
     ``clamp(|(|v_cmd| - v . v_cmd_hat)| / |v_cmd|, 0, 1)``: the speed error along the command direction as a
     fraction of the commanded speed. Standing still scores 1.0 at ANY command size, so the pull off standstill is
     the same at 0.1 m/s as at 1 m/s (the earlier L1 deficit, in m/s, shrank with the command and was negligible at
@@ -663,6 +816,12 @@ def standing_when_commanded(
     the wrong way are penalised too, clamped at 1, so the term is bounded in [0, 1] and needs no extra clamp. A
     robot tracking the command pays ~0. Hard-gated off for a zero linear command (standing envs are owned by
     stand_still_default_pose).
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param eps Smallest command magnitude that counts as commanded (0.01 = the manual slider's resolution).
+    @param asset_cfg The robot to read.
+    @return Penalty per env, in [0, 1].
     """
     asset: Articulation = env.scene[asset_cfg.name]
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
@@ -681,11 +840,19 @@ def track_ang_vel_deficit(
     eps: float = _CMD_EPS,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """One-sided L1 penalty for under-shooting the commanded yaw rate (rad/s).
+    """
+    @brief One-sided L1 penalty for under-shooting the commanded yaw rate (rad/s).
 
+    @details
     ``relu(|w_cmd| - max(0, w_z * sign(w_cmd)))``: the shortfall of yaw rate in the commanded turn direction.
     Secondary to the linear term (the observed dead zone is mainly linear), but keeps the "move when told"
     gradient symmetric for turning. Hard-gated off for a zero yaw command.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param eps Smallest command magnitude that counts as commanded (0.01 = the manual slider's resolution).
+    @param asset_cfg The robot to read.
+    @return Yaw-rate shortfall per env (rad/s), 0 or more.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     cmd_z = env.command_manager.get_command(command_name)[:, 2]
@@ -705,22 +872,53 @@ def track_ang_vel_deficit(
 
 
 def action_rate_l2_clamped(env: ManagerBasedRLEnv, max_value: float) -> torch.Tensor:
+    """
+    @brief isaaclab's action_rate_l2, clamped at max_value so a physics outlier cannot produce a huge penalty.
+
+    @param env The environment.
+    @param max_value Upper bound on the returned value.
+    @return Per-env penalty, shape (num_envs,).
+    """
     return torch.clamp(_stock.action_rate_l2(env), max=max_value)
 
 
 def joint_vel_l2_clamped(
     env: ManagerBasedRLEnv, max_value: float, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:
+    """
+    @brief isaaclab's joint_vel_l2, clamped at max_value so a physics outlier cannot produce a huge penalty.
+
+    @param env The environment.
+    @param max_value Upper bound on the returned value.
+    @param asset_cfg The robot to read.
+    @return Per-env penalty, shape (num_envs,).
+    """
     return torch.clamp(_stock.joint_vel_l2(env, asset_cfg), max=max_value)
 
 
 def joint_acc_l2_clamped(
     env: ManagerBasedRLEnv, max_value: float, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:
+    """
+    @brief isaaclab's joint_acc_l2, clamped at max_value so a physics outlier cannot produce a huge penalty.
+
+    @param env The environment.
+    @param max_value Upper bound on the returned value.
+    @param asset_cfg The robot to read.
+    @return Per-env penalty, shape (num_envs,).
+    """
     return torch.clamp(_stock.joint_acc_l2(env, asset_cfg), max=max_value)
 
 
 def joint_torques_l2_clamped(
     env: ManagerBasedRLEnv, max_value: float, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:
+    """
+    @brief isaaclab's joint_torques_l2, clamped at max_value so a physics outlier cannot produce a huge penalty.
+
+    @param env The environment.
+    @param max_value Upper bound on the returned value.
+    @param asset_cfg The robot to read.
+    @return Per-env penalty, shape (num_envs,).
+    """
     return torch.clamp(_stock.joint_torques_l2(env, asset_cfg), max=max_value)

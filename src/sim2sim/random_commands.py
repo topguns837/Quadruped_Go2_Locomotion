@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Seeded random command schedules, so Isaac and MuJoCo can be driven with the exact same commands.
+"""
+@brief Seeded random command schedules, so Isaac and MuJoCo can be driven with the exact same commands.
 
+@details
 A schedule is a list of fixed-command segments in the same YAML format as `src/sim2sim/scenarios/*.yaml`, so every
 runner that reads a scenario (`sim2sim_mujoco.py --scenario`, `play.py --scenario`) can replay one unchanged.
 
@@ -37,9 +39,18 @@ def generate_segments(
     standing_fraction: float = TRAINING_STANDING_FRACTION,
     scale: float = 1.0,
 ) -> list[dict]:
-    """Return `num_segments` command segments (dicts with name / duration / command), deterministic in `seed`.
+    """
+    @brief Return `num_segments` command segments (dicts with name / duration / command), deterministic in `seed`.
 
+    @details
     `scale` shrinks every range around zero (e.g. 0.5 draws from half the training range) for a gentler test.
+
+    @param seed RNG seed; the same seed gives the same segments.
+    @param num_segments Number of segments.
+    @param segment_s Duration of each segment in seconds.
+    @param standing_fraction Probability that a segment is an all-zero (standing) command.
+    @param scale Factor applied to every training range.
+    @return Segments as dicts with name, duration and command.
     """
     rng = np.random.default_rng(seed)
     segments = []
@@ -60,7 +71,13 @@ def generate_segments(
 
 
 def write_scenario(path: str, segments: list[dict], header: str = "") -> None:
-    """Write segments in the scenario YAML format (flow style, one segment per line)."""
+    """
+    @brief Write segments in the scenario YAML format (flow style, one segment per line).
+
+    @param path Scenario YAML to write.
+    @param segments Segments from generate_segments.
+    @param header Text written as # comment lines at the top; empty for none.
+    """
     lines = [f"# {line}" for line in header.splitlines()] if header else []
     lines.append("# command = [lin_vel_x (m/s), lin_vel_y (m/s), ang_vel_z (rad/s), pitch (rad), lean (rad)]")
     lines.append("segments:")
@@ -72,6 +89,9 @@ def write_scenario(path: str, segments: list[dict], header: str = "") -> None:
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: generate a seeded random-command scenario and write it as YAML.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--segments", type=int, default=20, help="number of fixed-command segments")

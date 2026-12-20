@@ -3,10 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""
-Live-updating dashboard of RSL-RL training metrics.
+r"""
+@brief Live-updating dashboard of RSL-RL training metrics.
 
-Reads the same TensorBoard event file (`events.out.tfevents.*`) RSL-RL's OnPolicyRunner already writes
+@details Reads the same TensorBoard event file (`events.out.tfevents.*`) RSL-RL's OnPolicyRunner already writes
 every iteration -- via tensorboard's own EventAccumulator, reused here purely as a log-file reader, not as
 the TensorBoard server/UI -- and renders it as a live matplotlib window. Purely read-only with respect to
 training: it never touches the training process, the environment, or the checkpoint files.
@@ -17,7 +17,7 @@ Python rather than Isaac Sim's bundled one, which has no tkinter/Qt/GTK bindings
 
 Usage (no GUI backend available, e.g. inside the Isaac Sim container -- saves a PNG instead, view it
 with an auto-reloading image viewer like `feh --reload <interval> <path>`):
-    isaaclab -p src/common/live_dashboard.py --logdir logs/rsl_rl/go2_with_pitch_lean_and_height_control_ppo \\
+    isaaclab -p src/common/live_dashboard.py --logdir logs/rsl_rl/go2_with_pitch_lean_and_height_control_ppo \
         --output /tmp/dashboard.png
 """
 
@@ -93,8 +93,13 @@ PANELS = [
 
 
 def resolve_logdir(path: str) -> str:
-    """If `path` is an experiment root (holds timestamped run subdirs), return the most recently
-    modified one that actually has an events file. Otherwise return `path` unchanged."""
+    """
+    @brief If `path` is an experiment root (holds timestamped run subdirs), return the most recently modified one that
+    actually has an events file. Otherwise return `path` unchanged.
+
+    @param path A run directory or an experiment root holding timestamped run folders.
+    @return The newest run folder that has an events file, or path unchanged.
+    """
     if not os.path.isdir(path):
         return path
     if glob.glob(os.path.join(path, "events.out.tfevents.*")):
@@ -111,6 +116,13 @@ def resolve_logdir(path: str) -> str:
 
 
 class LiveDashboard:
+    """
+    @brief Grid of matplotlib panels that re-reads a TensorBoard event file and redraws the training curves.
+
+    @details Each panel in PANELS plots one or more scalar tags against the training step. It only reads the
+    event file, so it never affects the training process.
+    """
+
     def __init__(
         self,
         logdir: str,
@@ -119,6 +131,15 @@ class LiveDashboard:
         y_range_multiplier: float = 1.0,
         max_pixels: tuple[int, int] = (1850, 1000),
     ):
+        """
+        @brief Load the event file and lay out one subplot per panel, sized to fit a 1920x1080 screen.
+
+        @param logdir Run directory holding events.out.tfevents.*.
+        @param max_points Most recent logged steps shown per line.
+        @param exclude_panels Panel titles to leave out; the grid shrinks to fit the rest.
+        @param y_range_multiplier Factor applied to each panel's fitted y range for visual headroom (1.0 = tight).
+        @param max_pixels Largest saved image size (width, height) in pixels; the dpi is lowered to fit.
+        """
         self.logdir = logdir
         self.max_points = max_points
         self.y_range_multiplier = y_range_multiplier
@@ -159,6 +180,12 @@ class LiveDashboard:
         self.fig.tight_layout()
 
     def _update(self, _frame):
+        """
+        @brief Reload the event file and redraw every panel with its latest points.
+
+        @param _frame Frame counter passed by FuncAnimation; unused.
+        @return All line artists, for FuncAnimation's blitting.
+        """
         self.accumulator.Reload()
         available = set(self.accumulator.Tags().get("scalars", []))
 
@@ -200,6 +227,15 @@ class LiveDashboard:
         return [line for panel in self.lines.values() for line in panel.values()]
 
     def run(self, interval_ms: int, output_path: str | None = None):
+        """
+        @brief Refresh the dashboard forever, in a window or by re-saving a PNG.
+
+        @details With output_path set, the PNG is written to a temporary file and renamed over the target, so an
+        auto-reloading viewer never reads a half-written image. Stops on Ctrl+C.
+
+        @param interval_ms Refresh interval in milliseconds.
+        @param output_path PNG path to save to instead of opening a window; None opens an interactive window.
+        """
         if output_path is not None:
             # No working interactive matplotlib backend in this environment (e.g. Isaac Sim's bundled
             # Python has no tkinter/Qt/GTK bindings) -- periodically re-render and save to a PNG instead,
@@ -231,6 +267,9 @@ class LiveDashboard:
 
 
 def main():
+    """
+    @brief Parse the command line and run the dashboard.
+    """
     parser = argparse.ArgumentParser(description="Live-updating dashboard of RSL-RL training metrics.")
     parser.add_argument(
         "--logdir",

@@ -3,10 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Read-only, torch-free DDS probe: subscribes to rt/lowstate and rt/sportmodestate and prints their rate and
-a few values. Needs only unitree_sdk2py + cyclonedds, so it runs on the robot's Jetson (no torch there).
+"""
+@brief Read-only, torch-free DDS probe: subscribes to rt/lowstate and rt/sportmodestate and prints their rate and a few
+values. Needs only unitree_sdk2py + cyclonedds, so it runs on the robot's Jetson (no torch there).
 
-Structurally incapable of commanding the robot: it imports no publisher and no LowCmd type, same rule as
+@details Structurally incapable of commanding the robot: it imports no publisher and no LowCmd type, same rule as
 preflight_check.py. Use it to prove that a given machine, on a given interface, actually receives the robot's
 low-level DDS before building anything on top of that.
 
@@ -25,6 +26,11 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_, SportModeState_
 
 
 def main() -> int:
+    """
+    @brief Listen to rt/lowstate and rt/sportmodestate for a while and print the rates and the latest values.
+
+    @return 0 when LowState arrived, 1 when none did.
+    """
     parser = argparse.ArgumentParser(description="Read-only rt/lowstate probe.")
     parser.add_argument("--network_interface", type=str, required=True)
     parser.add_argument("--duration", type=float, default=10.0, help="Seconds to listen.")
@@ -36,6 +42,11 @@ def main() -> int:
     sport_count = [0]
 
     def on_low_state(msg: LowState_) -> None:
+        """
+        @brief rt/lowstate callback: record the arrival time and joint state.
+
+        @param msg LowState_ message.
+        """
         now = time.monotonic()
         with lock:
             stamps.append(now)
@@ -45,6 +56,11 @@ def main() -> int:
             latest["quat"] = tuple(msg.imu_state.quaternion)
 
     def on_sport_state(msg: SportModeState_) -> None:
+        """
+        @brief rt/sportmodestate callback: count it and keep the velocity.
+
+        @param msg SportModeState_ message.
+        """
         with lock:
             sport_count[0] += 1
             latest["sport_vel"] = tuple(msg.velocity)

@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Python checks a health-check case can name in its ``checks:`` list (see cases.yaml).
+"""
+@brief Python checks a health-check case can name in its ``checks:`` list (see cases.yaml).
 
+@details
 Each check is ``fn(ctx, **args) -> list[str]`` and returns a list of problems (empty = OK). They only read files
 the case produced, so they stay cheap and never import Isaac Sim.
 """
@@ -20,23 +22,47 @@ from pathlib import Path
 
 @dataclass
 class Context:
+    """
+    @brief What an assertion can look at: repo root, run folder, the case's full log and the Python launcher.
+    """
+
     repo: Path
     run_dir: Path
     log: str
     py: str
 
     def path(self, p: str) -> Path:
+        """
+        @brief Resolve a path from cases.yaml: {run} becomes the run folder, relative paths are under the repo.
+
+        @param p Path text.
+        @return Absolute path.
+        """
         p = p.replace("{run}", str(self.run_dir))
         q = Path(p)
         return q if q.is_absolute() else self.repo / q
 
 
 def _glob(ctx: Context, pattern: str) -> list[str]:
+    """
+    @brief Sorted files matching a glob resolved like Context.path.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param pattern Glob pattern.
+    @return Matching paths.
+    """
     return sorted(glob.glob(str(ctx.path(pattern))))
 
 
 def file_contains(ctx: Context, path: str, pattern: str) -> list[str]:
-    """``path`` exists and its text matches the regex ``pattern``."""
+    """
+    @brief ``path`` exists and its text matches the regex ``pattern``.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param path File to read.
+    @param pattern Regex to search for.
+    @return Failure messages; empty when the assertion holds.
+    """
     p = ctx.path(path)
     if not p.exists():
         return [f"{path} does not exist"]
@@ -44,7 +70,15 @@ def file_contains(ctx: Context, path: str, pattern: str) -> list[str]:
 
 
 def log_count(ctx: Context, pattern: str, exactly: int | None = None, at_least: int | None = None) -> list[str]:
-    """The case log has ``exactly`` / ``at_least`` matches of ``pattern``."""
+    """
+    @brief The case log has ``exactly`` / ``at_least`` matches of ``pattern``.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param pattern Regex counted in the log.
+    @param exactly Required count; None skips this check.
+    @param at_least Minimum count; None skips this check.
+    @return Failure messages; empty when the assertion holds.
+    """
     n = len(re.findall(pattern, ctx.log))
     out = []
     if exactly is not None and n != exactly:
@@ -55,22 +89,43 @@ def log_count(ctx: Context, pattern: str, exactly: int | None = None, at_least: 
 
 
 def no_nan_in_log(ctx: Context, allow_inf: bool = False) -> list[str]:
-    """No ``nan``/``inf`` token in numeric output (word-bounded so e.g. 'infer' or 'Information' do not match).
-    ``allow_inf``: only ``nan`` is an error (gym spaces legitimately print ``Box(-inf, inf)``)."""
+    """
+    @brief No ``nan``/``inf`` token in numeric output (word-bounded so e.g. 'infer' or 'Information' do not match).
+    ``allow_inf``: only ``nan`` is an error (gym spaces legitimately print ``Box(-inf, inf)``).
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param allow_inf Tolerate inf tokens.
+    @return Failure messages; empty when the assertion holds.
+    """
     pat = r"(?<![A-Za-z_])nan(?![A-Za-z_])" if allow_inf else r"(?<![A-Za-z_])(nan|-?inf)(?![A-Za-z_])"
     m = re.search(pat, ctx.log, flags=re.IGNORECASE)
     return [f"non-finite value in the log: {m.group(0)!r}"] if m else []
 
 
 def files_exist(ctx: Context, patterns: list[str], min_each: int = 1) -> list[str]:
-    """Every glob in ``patterns`` matches at least ``min_each`` files."""
+    """
+    @brief Every glob in ``patterns`` matches at least ``min_each`` files.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param patterns Glob patterns.
+    @param min_each Minimum matches per pattern.
+    @return Failure messages; empty when the assertion holds.
+    """
     return [f"{p}: {len(_glob(ctx, p))} match(es), expected >= {min_each}" for p in patterns
             if len(_glob(ctx, p)) < min_each]
 
 
 def finite_numbers_in_file(ctx: Context, path: str, min_numbers: int = 1, allow_nan: bool = False) -> list[str]:
-    """A text/markdown report contains numbers and none of them is inf (nor nan unless ``allow_nan``: a metric
-    bucket with no samples, e.g. 'standing' in a very short random schedule, is legitimately nan)."""
+    """
+    @brief A text/markdown report contains numbers and none of them is inf (nor nan unless ``allow_nan``: a metric
+    bucket with no samples, e.g. 'standing' in a very short random schedule, is legitimately nan).
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param path Report file.
+    @param min_numbers Minimum count of finite decimal numbers.
+    @param allow_nan Tolerate nan tokens.
+    @return Failure messages; empty when the assertion holds.
+    """
     p = ctx.path(path)
     if not p.exists():
         return [f"{path} does not exist"]
@@ -87,8 +142,17 @@ def finite_numbers_in_file(ctx: Context, path: str, min_numbers: int = 1, allow_
 
 # --------------------------------------------------------------------------------------------------- training / policy
 def training_run(ctx: Context, experiment: str, run: str, last: int, resumes: int = 0) -> list[str]:
-    """A finished (batched) training run: checkpoint ``model_<last>.pt`` + ``curriculum_<last>.pt`` + params, the
-    checkpoint is loadable and says it is iteration ``last``, and the curriculum was restored ``resumes`` times."""
+    """
+    @brief A finished (batched) training run: checkpoint ``model_<last>.pt`` + ``curriculum_<last>.pt`` + params, the
+    checkpoint is loadable and says it is iteration ``last``, and the curriculum was restored ``resumes`` times.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param experiment Experiment folder under logs/rsl_rl/.
+    @param run Run folder name under the experiment.
+    @param last Iteration of the final checkpoint.
+    @param resumes Minimum number of curriculum restores in the log.
+    @return Failure messages; empty when the assertion holds.
+    """
     base = ctx.repo / "logs" / "rsl_rl" / experiment / run
     errs = []
     for name in (f"model_{last}.pt", f"curriculum_{last}.pt", "params/env.yaml", "params/agent.yaml"):
@@ -113,8 +177,18 @@ def training_run(ctx: Context, experiment: str, run: str, last: int, resumes: in
 
 
 def env_param(ctx: Context, experiment: str, run: str, key: str, value: float, file: str = "env") -> list[str]:
-    """``params/<file>.yaml`` (env or agent) of the run holds ``value`` at the dotted ``key``
-    (e.g. events.push_robot.params.max_velocity)."""
+    """
+    @brief ``params/<file>.yaml`` (env or agent) of the run holds ``value`` at the dotted ``key`` (e.g.
+    events.push_robot.params.max_velocity).
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param experiment Experiment folder under logs/rsl_rl/.
+    @param run Run folder name under the experiment.
+    @param key Dotted key in the YAML.
+    @param value Expected numeric value.
+    @param file env or agent.
+    @return Failure messages; empty when the assertion holds.
+    """
     import yaml
 
     p = ctx.repo / "logs" / "rsl_rl" / experiment / run / "params" / f"{file}.yaml"
@@ -129,7 +203,14 @@ def env_param(ctx: Context, experiment: str, run: str, key: str, value: float, f
 
 
 def jit_input_dim(ctx: Context, path: str, dim: int) -> list[str]:
-    """The exported TorchScript policy at ``path`` (glob ok) takes ``dim`` inputs; its ONNX twin exists next to it."""
+    """
+    @brief The exported TorchScript policy at ``path`` (glob ok) takes ``dim`` inputs; its ONNX twin exists next to it.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param path Policy path or glob; the last match is checked.
+    @param dim Expected input size.
+    @return Failure messages; empty when the assertion holds.
+    """
     import torch
 
     hits = _glob(ctx, path)
@@ -144,7 +225,15 @@ def jit_input_dim(ctx: Context, path: str, dim: int) -> list[str]:
 
 
 def npz_fields(ctx: Context, path: str, fields: list[str], min_rows: int = 10) -> list[str]:
-    """A .npz trace has the named arrays, with at least ``min_rows`` rows and only finite numbers."""
+    """
+    @brief A .npz trace has the named arrays, with at least ``min_rows`` rows and only finite numbers.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param path Trace path or glob; the last match is checked.
+    @param fields Array names that must exist.
+    @param min_rows Minimum rows per array.
+    @return Failure messages; empty when the assertion holds.
+    """
     import numpy as np
 
     hits = _glob(ctx, path)
@@ -166,7 +255,14 @@ def npz_fields(ctx: Context, path: str, fields: list[str], min_rows: int = 10) -
 
 # ------------------------------------------------------------------------------------------------------- fake robot
 def fake_robot_summary(ctx: Context, out_dir: str, min_lowcmds: int = 100) -> list[str]:
-    """The synthetic robot saw ``min_lowcmds`` LowCmd frames from deploy_real.py, none with a bad CRC/header."""
+    """
+    @brief The synthetic robot saw ``min_lowcmds`` LowCmd frames from deploy_real.py, none with a bad CRC/header.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param out_dir Case output folder holding fake/summary.json.
+    @param min_lowcmds Minimum LowCmd frames received.
+    @return Failure messages; empty when the assertion holds.
+    """
     import json
 
     p = ctx.path(out_dir) / "fake" / "summary.json"
@@ -186,8 +282,17 @@ def fake_robot_summary(ctx: Context, out_dir: str, min_lowcmds: int = 100) -> li
 
 
 def curriculum_difficulty(ctx: Context, experiment: str, run: str, last: int, above: float = 0.0) -> list[str]:
-    """``curriculum_<last>.pt`` holds a difficulty_scale strictly above ``above`` (the curriculum really moved and was
-    saved) and a plausible 0..1 value."""
+    """
+    @brief ``curriculum_<last>.pt`` holds a difficulty_scale strictly above ``above`` (the curriculum really moved and
+    was saved) and a plausible 0..1 value.
+
+    @param ctx Case context: repo root, run folder, the case's log and the Python launcher.
+    @param experiment Experiment folder under logs/rsl_rl/.
+    @param run Run folder name under the experiment.
+    @param last Iteration of the curriculum file.
+    @param above Exclusive lower bound for difficulty_scale.
+    @return Failure messages; empty when the assertion holds.
+    """
     import torch
 
     p = ctx.repo / "logs" / "rsl_rl" / experiment / run / f"curriculum_{last}.pt"

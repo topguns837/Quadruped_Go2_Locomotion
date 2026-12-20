@@ -1,12 +1,29 @@
 # --- Hierarchical Policy Utilities ---
+"""
+@brief Environment configuration for the Go2 locomotion tasks, plus the play variant.
+
+@details Defines the scene (terrain, robot, contact sensors, light), observations (6-frame stacked policy and
+critic groups), actions, commands, rewards, events (domain randomisation), curriculum and terminations
+of QuadrupedLocomotionEnvCfg, and QuadrupedLocomotionEnvCfg_PLAY with all randomisation turned off.
+"""
+
 import torch
 import os
 
 
 
 class LowLevelPolicyWrapper:
-    """Wrapper for loading and running the pretrained low-level policy (Network B)."""
+    """
+    @brief Wrapper for loading and running the pretrained low-level policy (Network B).
+    """
     def __init__(self, policy_path=None, device="cpu", freeze=True):
+        """
+        @brief Load a TorchScript low-level policy and optionally freeze its weights.
+
+        @param policy_path Path of the exported policy.pt; None uses the default assets/LL_policy/exported path.
+        @param device Torch device to load the policy on.
+        @param freeze Disable gradients for every policy parameter.
+        """
         if policy_path is None:
             # Default path to LL policy
             policy_path = os.path.join(os.path.dirname(__file__), "../../../assets/LL_policy/exported/policy.pt")
@@ -18,10 +35,22 @@ class LowLevelPolicyWrapper:
                 param.requires_grad = False
 
     def forward(self, obs):
+        """
+        @brief Run the policy without tracking gradients.
+
+        @param obs Observation tensor in the layout the policy was trained on.
+        @return The policy's action tensor.
+        """
         with torch.no_grad():
             return self.policy(obs)
 
     def __call__(self, obs):
+        """
+        @brief Same as forward, so the wrapper can be called like the policy itself.
+
+        @param obs Observation tensor.
+        @return The policy's action tensor.
+        """
         return self.forward(obs)
 # Copyright (c) 2022-2025, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
 # All rights reserved.
@@ -76,7 +105,9 @@ HISTORY_LENGTH = 6
 
 @configclass
 class QuadrupedLocomotionSceneCfg(InteractiveSceneCfg):
-    """Configuration for a cart-pole scene."""
+    """
+    @brief Configuration for a cart-pole scene.
+    """
 
 
     # ground plane
@@ -181,7 +212,9 @@ class QuadrupedLocomotionSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class CommandsCfg:
-    """Command specifications for the MDP."""
+    """
+    @brief Command specifications for the MDP.
+    """
 
     base_velocity = mdp.UniformVelocityCommandCfgWithPitch(
         asset_name="robot",
@@ -211,7 +244,9 @@ class CommandsCfg:
 
 @configclass
 class ActionsCfg:
-    """Action specifications for the MDP."""
+    """
+    @brief Action specifications for the MDP.
+    """
 
     # Same affine map as before (default + 0.25 * action, no clipping), but each applied target lags the policy output by
     # 0-2 control steps (random per env per episode): the robot's command path is not instantaneous. See mdp/actions.py.
@@ -223,11 +258,15 @@ class ActionsCfg:
 
 @configclass
 class ObservationsCfg:
-    """Observation specifications for the MDP."""
+    """
+    @brief Observation specifications for the MDP.
+    """
 
     @configclass
     class PolicyCfg(ObsGroup):
-        """Observations for policy group."""
+        """
+        @brief Observations for policy group.
+        """
 
         # observation terms (order preserved)
         # func=mdp.logged_* wraps the underlying isaaclab.envs.mdp function to log a per-step
@@ -273,6 +312,10 @@ class ObservationsCfg:
         actions = ObsTerm(func=mdp.logged_last_action)
 
         def __post_init__(self):
+            """
+            @brief Turn on observation noise, concatenate the terms, and stack HISTORY_LENGTH frames into one flat
+            vector.
+            """
             self.enable_corruption = True
             self.concatenate_terms = True
             # Observation stacking: feed the policy the last HISTORY_LENGTH frames (not just the newest). A short
@@ -286,10 +329,12 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObsGroup):
-        """Privileged critic observations (never deployed): clean proprio (no sensor noise) in the SAME order
-        as the policy group, PLUS base_lin_vel which the actor cannot observe on hardware. Asymmetric
-        actor-critic -- the value function learns with the true body velocity while the actor stays
-        hardware-realistic. Mirrors the stairs env's CriticCfg."""
+        """
+        @brief Privileged critic observations (never deployed): clean proprio (no sensor noise) in the SAME order as the
+        policy group, PLUS base_lin_vel which the actor cannot observe on hardware. Asymmetric actor-critic -- the value
+        function learns with the true body velocity while the actor stays hardware-realistic. Mirrors the stairs env's
+        CriticCfg.
+        """
 
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel, clip=(-50.0, 50.0))
         base_ang_vel = ObsTerm(func=mdp.base_ang_vel, clip=(-50.0, 50.0))
@@ -300,6 +345,9 @@ class ObservationsCfg:
         actions = ObsTerm(func=mdp.last_action)
 
         def __post_init__(self):
+            """
+            @brief Concatenate the noise-free critic terms and stack the same HISTORY_LENGTH frames as the policy.
+            """
             self.concatenate_terms = True
             self.enable_corruption = False
             # Same history as the policy group so the value function sees the matching time window (critic is
@@ -314,7 +362,9 @@ class ObservationsCfg:
 
 @configclass
 class EventCfg:
-    """Configuration for events."""
+    """
+    @brief Configuration for events.
+    """
 
     # startup
     physics_material = EventTerm(
@@ -482,7 +532,9 @@ class EventCfg:
 
 @configclass
 class RewardsCfg:
-    """Reward terms for the MDP."""
+    """
+    @brief Reward terms for the MDP.
+    """
 
     # -- task
     # Velocity tracking is a TWO-SCALE sum (total weights unchanged: 10 linear, 2 yaw):
@@ -719,7 +771,9 @@ class RewardsCfg:
 
 @configclass
 class TerminationsCfg:
-    """Termination terms for the MDP."""
+    """
+    @brief Termination terms for the MDP.
+    """
 
     time_out = DoneTerm(func=mdp.time_out, time_out=True)
     body_contact = DoneTerm(
@@ -753,7 +807,9 @@ class TerminationsCfg:
 
 @configclass
 class CurriculumCfg:
-    """Curriculum terms for the MDP."""
+    """
+    @brief Curriculum terms for the MDP.
+    """
 
     terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
     # Strength of the mass / centre-of-mass / push-force randomisation in EventCfg, 0 -> 1. Rises while the policy
@@ -779,7 +835,9 @@ class CurriculumCfg:
 
 @configclass
 class QuadrupedLocomotionEnvCfg(ManagerBasedRLEnvCfg):
-    """Configuration for the locomotion velocity-tracking environment."""
+    """
+    @brief Configuration for the locomotion velocity-tracking environment.
+    """
 
     # Scene settings
     scene: QuadrupedLocomotionSceneCfg = QuadrupedLocomotionSceneCfg(num_envs=1024, env_spacing=2.5)
@@ -799,7 +857,9 @@ class QuadrupedLocomotionEnvCfg(ManagerBasedRLEnvCfg):
     )
 
     def __post_init__(self):
-        """Post initialization."""
+        """
+        @brief Post initialization.
+        """
         # general settings
         self.decimation = 4
         self.episode_length_s = 40.0
@@ -823,8 +883,18 @@ class QuadrupedLocomotionEnvCfg(ManagerBasedRLEnvCfg):
 
 @configclass
 class QuadrupedLocomotionEnvCfg_PLAY(QuadrupedLocomotionEnvCfg):
+    """
+    @brief Play and evaluation config: nominal physics, no observation noise, randomisation or action delay.
+
+    @details Used by play, eval and sim2sim comparisons so Isaac and MuJoCo are compared like for like.
+    """
+
     def __post_init__(self) -> None:
         # post init of parent
+        """
+        @brief Shrink the scene to 50 envs and switch off observation noise, domain randomisation (friction fixed),
+        pushes, action delay and both curricula.
+        """
         super().__post_init__()
 
         # make a smaller scene for play

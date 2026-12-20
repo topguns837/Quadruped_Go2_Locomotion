@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Script to play a checkpoint if an RL agent from RSL-RL."""
+"""
+@brief Script to play a checkpoint if an RL agent from RSL-RL.
+"""
 
 """Launch Isaac Sim Simulator first."""
 
@@ -166,12 +168,17 @@ import quadruped_go2_locomotion  # noqa: F401
 
 
 def _manual_command_file_poll_loop(cmd_term, path: str, poll_interval: float = 0.1):
-    """Polls `path` (written by src/common/manual_command_slider.py, a separate process) for changes and
-    applies them to cmd_term, without blocking the main thread's simulation/render loop.
+    """
+    @brief Polls `path` (written by src/common/manual_command_slider.py, a separate process) for changes and applies
+    them to cmd_term, without blocking the main thread's simulation/render loop.
 
-    Tolerates the file not existing yet (slider window hasn't started/written its first value yet) and
+    @details Tolerates the file not existing yet (slider window hasn't started/written its first value yet) and
     transient malformed reads (a torn read racing the slider's write, despite it writing atomically via
     temp-file + os.replace) by simply retrying next poll -- never raises, never stops the loop.
+
+    @param cmd_term The base_velocity command term, with manual override enabled.
+    @param path JSON file the slider writes.
+    @param poll_interval Seconds between polls.
     """
     last_mtime = None
     while True:
@@ -197,11 +204,12 @@ def _manual_command_file_poll_loop(cmd_term, path: str, poll_interval: float = 0
 
 
 def _log_live_plot(writer, env, target_height: float):
-    """Logs one step's commanded vs. actual [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean] for env 0 to
-    `writer`, using the exact tag names src/common/live_dashboard.py's PANELS already expects
+    """
+    @brief Logs one step's commanded vs. actual [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean] for env 0 to `writer`,
+    using the exact tag names src/common/live_dashboard.py's PANELS already expects
     (Metrics/base_velocity/{cmd,actual}_*) -- no dashboard changes needed to read this.
 
-    Height has no command component any more (see mdp/commands.py's module docstring): `target_height` is
+    @details Height has no command component any more (see mdp/commands.py's module docstring): `target_height` is
     the fixed value RewardsCfg.height_penalty holds the robot near (passed in by the caller, which reads it
     from env_cfg, rather than hard-coding it here a second time), logged as `cmd_height` purely so the
     existing "Height: commanded vs actual" dashboard panel stays meaningful.
@@ -209,6 +217,10 @@ def _log_live_plot(writer, env, target_height: float):
     Unlike mdp/commands.py's training-time metrics, these are instantaneous per-step values, not
     accumulated over a resample cycle: play is "watch one robot," so there's no per-episode aggregation to
     get right or wrong here, just the current value at each step.
+
+    @param writer TensorBoard SummaryWriter.
+    @param env RSL-RL wrapped env; env 0 is logged.
+    @param target_height Height logged as cmd_height.
     """
     cmd = env.unwrapped.command_manager.get_command("base_velocity")[0]
     robot = env.unwrapped.scene["robot"]
@@ -232,7 +244,12 @@ def _log_live_plot(writer, env, target_height: float):
 
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
-    """Play with RSL-RL agent."""
+    """
+    @brief Play with RSL-RL agent.
+
+    @param env_cfg Environment config, resolved by Hydra from the task registry and the CLI overrides.
+    @param agent_cfg RSL-RL runner config, resolved the same way.
+    """
     # grab task name for checkpoint path
     task_name = args_cli.task.split(":")[-1]
     train_task_name = task_name.replace("-Play", "")

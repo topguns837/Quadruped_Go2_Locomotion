@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Slider window for src/play/play.py's --manual_commands mode.
+"""
+@brief Slider window for src/play/play.py's --manual_commands mode.
 
-Runs under the container's plain system Python (`python3`), never `isaaclab -p` -- Isaac Sim's bundled
+@details Runs under the container's plain system Python (`python3`), never `isaaclab -p` -- Isaac Sim's bundled
 Python has no tkinter/Qt/GTK bindings at all (see docker/Dockerfile's note next to the python3-tk apt
 install). This script and play.py are two separate processes that never import each other; they only agree
 on a shared JSON file (--command_file) that this script writes to and play.py polls.
@@ -42,13 +43,29 @@ SLIDERS = [
 
 
 def neutral_values() -> dict:
-    """Every slider at its starting value: zero motion/pitch/lean at the nominal stance height. NOT all zeros --
-    0 m is outside the height slider's range, and Tk would clamp the slider while the file still said 0."""
+    """
+    @brief Every slider at its starting value: zero motion/pitch/lean at the nominal stance height. NOT all zeros -- 0 m
+    is outside the height slider's range, and Tk would clamp the slider while the file still said 0.
+
+    @return {key: starting value} for every slider.
+    """
     return {key: initial for key, _label, _lo, _hi, initial in SLIDERS}
 
 
 def build_command_dict(lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean, height=NOMINAL_HEIGHT) -> dict:
-    """Pure function (no Tkinter/file I/O) so it's directly unit-testable."""
+    """
+    @brief Pack the six slider values into the command dict that play.py reads.
+
+    @details Pure function (no Tkinter/file I/O) so it's directly unit-testable.
+
+    @param lin_vel_x Forward velocity command (m/s).
+    @param lin_vel_y Sideways velocity command (m/s).
+    @param ang_vel_z Yaw rate command (rad/s).
+    @param pitch Body pitch command (rad).
+    @param lean Body lean (roll) command (rad).
+    @param height Commanded stance height (m); ignored by 5-command policies.
+    @return {component name: value}, in play.py's command order.
+    """
     return {
         "lin_vel_x": lin_vel_x,
         "lin_vel_y": lin_vel_y,
@@ -60,8 +77,13 @@ def build_command_dict(lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean, height=NOMI
 
 
 def write_command_file(path: str, command: dict) -> None:
-    """Atomically write `command` as JSON to `path` (temp file + os.replace), so a concurrent reader
-    (play.py's poll loop) never sees a partially-written file."""
+    """
+    @brief Atomically write `command` as JSON to `path` (temp file + os.replace), so a concurrent reader (play.py's poll
+    loop) never sees a partially-written file.
+
+    @param path JSON file play.py polls.
+    @param command Command dict from build_command_dict.
+    """
     tmp_path = f"{path}.tmp"
     with open(tmp_path, "w") as f:
         json.dump(command, f)
@@ -69,6 +91,9 @@ def write_command_file(path: str, command: dict) -> None:
 
 
 def main():
+    """
+    @brief Open the slider window and write the command file whenever a slider moves.
+    """
     parser = argparse.ArgumentParser(description="Slider window for play.py's --manual_commands mode.")
     parser.add_argument("--command_file", type=str, default="/tmp/manual_command.json")
     args = parser.parse_args()
@@ -80,6 +105,12 @@ def main():
     scales: dict[str, tk.Scale] = {}
 
     def on_change(key, value):
+        """
+        @brief Store one slider's new value and rewrite the command file.
+
+        @param key Command component the slider controls.
+        @param value New slider value (Tk passes a string).
+        """
         values[key] = float(value)
         write_command_file(args.command_file, build_command_dict(**values))
 
@@ -99,8 +130,10 @@ def main():
         scales[key] = scale
 
     def zero_all():
-        """Snaps every slider back to neutral (zero motion, nominal stance height) and writes it immediately -- a
-        single click to get back to a standing-still command without dragging each slider back by hand."""
+        """
+        @brief Snaps every slider back to neutral (zero motion, nominal stance height) and writes it immediately -- a
+        single click to get back to a standing-still command without dragging each slider back by hand.
+        """
         for key, neutral in neutral_values().items():
             values[key] = neutral
             scales[key].set(neutral)

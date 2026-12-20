@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Common functions that can be used to create curriculum for the learning environment.
+"""
+@brief Common functions that can be used to create curriculum for the learning environment.
 
-The functions can be passed to the :class:`isaaclab.managers.CurriculumTermCfg` object to enable
+@details The functions can be passed to the :class:`isaaclab.managers.CurriculumTermCfg` object to enable
 the curriculum introduced by the function.
 """
 
@@ -27,17 +28,19 @@ if TYPE_CHECKING:
 def terrain_levels_vel(
     env: ManagerBasedRLEnv, env_ids: Sequence[int], asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:
-    """Curriculum based on the distance the robot walked when commanded to move at a desired velocity.
+    """
+    @brief Curriculum based on the distance the robot walked when commanded to move at a desired velocity.
 
+    @details
     This term is used to increase the difficulty of the terrain when the robot walks far enough and decrease the
     difficulty when the robot walks less than half of the distance required by the commanded velocity.
 
-    .. note::
-        It is only possible to use this term with the terrain type ``generator``. For further information
-        on different terrain types, check the :class:`isaaclab.terrains.TerrainImporter` class.
-
-    Returns:
-        The mean terrain level for the given environment ids.
+    @param env The environment.
+    @param env_ids Environments that just reset.
+    @param asset_cfg The robot whose walked distance is measured.
+    @return The mean terrain level for the given environment ids.
+    @note It is only possible to use this term with the terrain type ``generator``. For further information on different
+    terrain types, check the isaaclab.terrains.TerrainImporter class.
     """
     # extract the used quantities (to enable type-hinting)
     asset: Articulation = env.scene[asset_cfg.name]
@@ -57,8 +60,11 @@ def terrain_levels_vel(
 
 
 class difficulty_scale(ManagerTermBase):
-    """Curriculum on the strength of the domain randomisation: a scale ``s`` in [0, 1] that follows how well the policy survives.
+    """
+    @brief Curriculum on the strength of the domain randomisation: a scale ``s`` in [0, 1] that follows how well the
+    policy survives.
 
+    @details
     Every episode that ends is either a time-out (the robot stayed up for the whole episode) or a fall. Episodes are
     counted in windows of ``dwell_steps`` environment steps; once a window is complete, the survival rate decides:
 
@@ -75,6 +81,12 @@ class difficulty_scale(ManagerTermBase):
     """
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
+        """
+        @brief Start the curriculum at difficulty 0 and clear the survival counters.
+
+        @param cfg Curriculum term config.
+        @param env The environment; difficulty_scale is set on it.
+        """
         super().__init__(cfg, env)
         env.difficulty_scale = 0.0
         self._window_start = 0
@@ -92,6 +104,19 @@ class difficulty_scale(ManagerTermBase):
         settle_steps: int = 2000,
         min_episodes: int = 500,
     ) -> torch.Tensor:
+        """
+        @brief Count finished episodes and, once a window is complete, move the difficulty up, down or hold it.
+
+        @param env The environment.
+        @param env_ids Environments being reset this step.
+        @param up_thresh Survival rate at or above which difficulty rises.
+        @param down_thresh Survival rate at or below which difficulty falls.
+        @param step Change in difficulty per decision.
+        @param dwell_steps Environment steps per decision window.
+        @param settle_steps Steps at the start of a window that are not counted.
+        @param min_episodes Finished episodes needed before a decision is made.
+        @return The current difficulty as a 0-d tensor, logged as Curriculum/difficulty.
+        """
         now = int(env.common_step_counter)
         ended = env.termination_manager.dones[env_ids]
         if now - self._window_start >= settle_steps and bool(ended.any()):
@@ -110,15 +135,17 @@ class difficulty_scale(ManagerTermBase):
 
 
 def get_curriculum_state(env) -> dict:
-    """Snapshot the curriculum state that lives in the running process and is NOT part of an RSL-RL checkpoint.
+    """
+    @brief Snapshot the curriculum state that lives in the running process and is NOT part of an RSL-RL checkpoint.
 
+    @details
     ``difficulty_scale`` (the domain-randomisation strength) and the per-env terrain levels are plain attributes of
     the environment, so a restarted process would begin again at difficulty 0 and random terrain levels. Batched
     training (src/training/train_batched.sh) saves this next to every checkpoint (``curriculum_<N>.pt``) and restores it
     on resume with :func:`set_curriculum_state`.
 
-    Args:
-        env: The environment (wrapped or not).
+    @param env The environment (wrapped or not).
+    @return {"difficulty_scale": float, "terrain_levels": tensor (only with a terrain generator)}.
     """
     base = env.unwrapped
     state = {"difficulty_scale": float(getattr(base, "difficulty_scale", 0.0))}
@@ -129,10 +156,15 @@ def get_curriculum_state(env) -> dict:
 
 
 def set_curriculum_state(env, state: dict) -> None:
-    """Restore a snapshot from :func:`get_curriculum_state`; the caller should reset the env afterwards.
+    """
+    @brief Restore a snapshot from :func:`get_curriculum_state`; the caller should reset the env afterwards.
 
+    @details
     The terrain levels are only restored when the env count matches the snapshot (a different ``--num_envs`` between
     batches would make per-env levels meaningless); the difficulty scale is always restored.
+
+    @param env The environment (wrapped or not).
+    @param state Snapshot from get_curriculum_state.
     """
     base = env.unwrapped
     base.difficulty_scale = float(state["difficulty_scale"])

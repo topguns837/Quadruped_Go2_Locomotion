@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Robot-side relay: the Jetson's half of the wireless deployment (the desktop half is deploy_real_wireless.py).
+r"""
+@brief Robot-side relay: the Jetson's half of the wireless deployment (the desktop half is deploy_real_wireless.py).
 
-The Jetson is on the robot's 192.168.123.0/24 network through its untouched eth0, so it can speak the robot's
+@details The Jetson is on the robot's 192.168.123.0/24 network through its untouched eth0, so it can speak the robot's
 low-level DDS; the desktop cannot, because it is on WiFi. This process bridges the two at the application level:
   * robot -> desktop: subscribes rt/lowstate and rt/sportmodestate, sends the values as signed UDP packets;
   * desktop -> robot: receives signed UDP joint targets and republishes them as LowCmd at 500 Hz;
@@ -29,7 +30,7 @@ There is deliberately no "resume": once damped, the run is over; start a new ses
 
 Usage on the Jetson (venv active; the login profile puts ROS libraries on LD_LIBRARY_PATH, so set it explicitly):
     export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib
-    python src/deploy/relay_jetson.py --network_interface eth0 --key_file ~/.go2_relay_key \\
+    python src/deploy/relay_jetson.py --network_interface eth0 --key_file ~/.go2_relay_key \
         --require_ddsc_dir ~/cyclonedds_ws/install/cyclonedds/lib
     python src/deploy/relay_jetson.py --init_key ~/.go2_relay_key      # once, then copy the file to the desktop
 Before a real run, stop the ROS node that can send sport commands (see src/deploy/README.md): go2_highroscontrol.
@@ -76,7 +77,12 @@ CMD_GAP_THRESHOLDS = (30.0, 50.0, 100.0, 150.0)
 
 
 def loaded_ddsc_paths(maps_text: str) -> list[str]:
-    """Real paths of every libddsc mapped into this process, from /proc/self/maps text. Order-preserving."""
+    """
+    @brief Real paths of every libddsc mapped into this process, from /proc/self/maps text. Order-preserving.
+
+    @param maps_text Contents of /proc/self/maps.
+    @return Resolved libddsc paths, first-seen order.
+    """
     paths: list[str] = []
     for line in maps_text.splitlines():
         parts = line.split(None, 5)
@@ -88,11 +94,17 @@ def loaded_ddsc_paths(maps_text: str) -> list[str]:
 
 
 def check_ddsc(required_dir: str | None) -> list[str]:
-    """Print which CycloneDDS C library is loaded and, if `required_dir` is given, refuse to continue unless every
-    loaded libddsc lives there. Why: on the Jetson the Python bindings are built against the Unitree workspace's
-    0.10.2, but a login-profile LD_LIBRARY_PATH can make the loader pick a different /usr/local/lib/libddsc instead.
-    Reading DDS works with the wrong one; the first WRITE segfaults (observed). A relay that dies while driving the
-    motors cannot send its damping burst, so it must never start on a mismatched library."""
+    """
+    @brief Print which CycloneDDS C library is loaded and, if `required_dir` is given, refuse to continue unless every
+    loaded libddsc lives there. Why: on the Jetson the Python bindings are built against the Unitree workspace's 0.10.2,
+    but a login-profile LD_LIBRARY_PATH can make the loader pick a different /usr/local/lib/libddsc instead. Reading DDS
+    works with the wrong one; the first WRITE segfaults (observed). A relay that dies while driving the motors cannot
+    send its damping burst, so it must never start on a mismatched library.
+
+    @param required_dir Folder every loaded libddsc must be in; None only prints.
+    @return The loaded libddsc paths.
+    @throws RuntimeError A loaded libddsc is outside required_dir, or none was found.
+    """
     try:
         with open("/proc/self/maps") as f:
             paths = loaded_ddsc_paths(f.read())
@@ -111,7 +123,21 @@ def check_ddsc(required_dir: str | None) -> list[str]:
 
 
 class Relay:
+    """
+    @brief The relay process: DDS on the robot side, signed UDP and a TCP control channel on the desktop side.
+
+    @details Modes: STREAMING (state only, no LowCmd), ACTIVE (republishing the desktop's targets at 500 Hz)
+    and DAMPED (latched kp=0 damping until the session ends).
+    """
+
     def __init__(self, args, cfg, key: bytes):
+        """
+        @brief Set up the state buffers, counters and run logs; no sockets or DDS yet.
+
+        @param args Parsed command line.
+        @param cfg Deploy config (joint orders, gains, link-loss threshold).
+        @param key Shared secret.
+        """
         self.args = args
         self.cfg = cfg
         self.key = key
@@ -176,13 +202,22 @@ class Relay:
         self._state_imp = None
 
     def _win_count(self, key: str) -> None:
+        """
+        @brief Count one command outcome in the current metrics window.
+
+        @param key ok, stale, invalid, auth or ignored.
+        """
         with self.win_lock:
             self.win_counts[key] += 1
 
     # ---- run logging ------------------------------------------------------------------------------------
 
     def start_logging(self, argv) -> None:
-        """Tee stdout into events.log, write meta.json, benchmark the logger, start the 1 Hz flusher."""
+        """
+        @brief Tee stdout into events.log, write meta.json, benchmark the logger, start the 1 Hz flusher.
+
+        @param argv Command line, recorded in meta.json.
+        """
         if not self.log.enabled:
             return
         self.log.tee_stdio()
@@ -215,6 +250,12 @@ class Relay:
         self.log.start_flusher(1.0)
 
     def _emit_metrics(self, cpu, net) -> None:
+        """
+        @brief Write the current window's command, publish and host metrics as one CSV row and reset the window.
+
+        @param cpu runlog.ProcCpu sampler.
+        @param net runlog.NetCounters for the WiFi interface.
+        """
         with self.win_lock:
             gap, self.win_cmd_gap = self.win_cmd_gap, rlg.Histogram(thresholds=CMD_GAP_THRESHOLDS)
             counts, self.win_counts = self.win_counts, {"ok": 0, "stale": 0, "invalid": 0, "auth": 0, "ignored": 0}
@@ -239,6 +280,9 @@ class Relay:
         )
 
     def _metrics_loop(self) -> None:
+        """
+        @brief Metrics thread: call _emit_metrics once a second until stopped.
+        """
         cpu, net = rlg.ProcCpu(), rlg.NetCounters(self._wifi_iface)
         next_t = time.monotonic() + 1.0
         while not self.stop.wait(max(0.0, next_t - time.monotonic())):
@@ -251,6 +295,9 @@ class Relay:
             self._metrics_cost_ms = (time.perf_counter() - t0) * 1000.0
 
     def write_summary(self) -> None:
+        """
+        @brief Write summary.json with the run's counters, damp events and timing histograms.
+        """
         if not self.log.enabled:
             return
         with self.pub_lock:
@@ -265,12 +312,20 @@ class Relay:
         })
 
     def close_logs(self) -> None:
+        """
+        @brief Write the summary and close the run logs.
+        """
         self.write_summary()
         self.log.close()
 
     # ---- DDS -------------------------------------------------------------------------------------------
 
     def start_dds(self) -> None:
+        """
+        @brief Check the DDS library, subscribe to the robot state topics and create the LowCmd publisher.
+
+        @throws RuntimeError unitree_sdk2py is not importable, or the wrong libddsc is loaded.
+        """
         if not dr._UNITREE_SDK_AVAILABLE:
             raise RuntimeError("unitree_sdk2py is not importable here (activate ~/relay_env).")
         check_ddsc(self.args.require_ddsc_dir)
@@ -288,6 +343,9 @@ class Relay:
         print("[RELAY] Robot state stream connected.", flush=True)
 
     def _start_publishing(self) -> None:
+        """
+        @brief Start the 500 Hz LowCmd heartbeat holding the current pose with zero gains.
+        """
         snap = self.state.snapshot()
         self.low_cmd = dr.init_low_cmd(self.cfg)
         self.target_buf = dr.LowCmdTarget(list(snap.joint_pos), initial_kp=0.0, initial_kd=0.0)
@@ -300,8 +358,12 @@ class Relay:
         print("[RELAY] LowCmd publishing started at 500 Hz with ZERO gains (kp=kd=0 -> no torque).", flush=True)
 
     def _timed_publish(self, *args) -> None:
-        """dr.publish_low_cmd, plus timing: the gap since the previous call (the real 500 Hz period) and how long the
-        call itself took. Recording is two histogram adds under a lock, with the disk work left to the 1 Hz thread."""
+        """
+        @brief dr.publish_low_cmd, plus timing: the gap since the previous call (the real 500 Hz period) and how long
+        the call itself took. Recording is two histogram adds under a lock, with the disk work left to the 1 Hz thread.
+
+        @param args Arguments for dr.publish_low_cmd.
+        """
         t0 = time.perf_counter_ns()
         last, self._pub_last_ns = self._pub_last_ns, t0
         try:
@@ -318,8 +380,10 @@ class Relay:
                         self._gap_events.append((self.log.clock.mono(), time.time(), gap_ms))
 
     def _stop_publishing(self) -> None:
-        """Same sequence as deploy_real's exit: stop the 500 Hz thread first so it cannot overwrite the damping
-        burst, then ~0.5 s of damping frames (a single dropped frame must not leave the robot without one)."""
+        """
+        @brief Same sequence as deploy_real's exit: stop the 500 Hz thread first so it cannot overwrite the damping
+        burst, then ~0.5 s of damping frames (a single dropped frame must not leave the robot without one).
+        """
         with self.lock:
             thread, self.publish_thread = self.publish_thread, None
         if thread is None:
@@ -339,7 +403,11 @@ class Relay:
     # ---- safety ----------------------------------------------------------------------------------------
 
     def enter_damped(self, reason: str) -> None:
-        """Latch damping. Idempotent. Keeps the 500 Hz heartbeat alive with kp=0, kd=3 for --damp_hold_s."""
+        """
+        @brief Latch damping. Idempotent. Keeps the 500 Hz heartbeat alive with kp=0, kd=3 for --damp_hold_s.
+
+        @param reason Why, for the logs and the desktop.
+        """
         with self.lock:
             if self.mode == rl.MODE_DAMPED:
                 return
@@ -361,6 +429,10 @@ class Relay:
                 pass
 
     def _watchdog_loop(self) -> None:
+        """
+        @brief Watchdog thread: damp when commands stop or the robot state goes stale; stop publishing after the damp
+        hold.
+        """
         while not self.stop.is_set():
             time.sleep(0.01)
             now = time.monotonic()
@@ -384,6 +456,9 @@ class Relay:
     # ---- command path ----------------------------------------------------------------------------------
 
     def _cmd_loop(self) -> None:
+        """
+        @brief UDP thread: receive CMD packets, reject unauthenticated ones and handle the rest.
+        """
         while not self.stop.is_set():
             try:
                 data, addr = self.cmd_sock.recvfrom(2048)
@@ -403,6 +478,11 @@ class Relay:
             self._handle_cmd(pkt)
 
     def _handle_cmd(self, pkt: dict) -> None:
+        """
+        @brief Accept one authenticated command: reject stale ones, damp on invalid ones, tether and apply the rest.
+
+        @param pkt Decoded CMD packet from relay_link.unpack_cmd.
+        """
         invalid_reason = None
         mono, wall = self.log.clock.mono(), time.time()
         with self.lock:
@@ -456,6 +536,9 @@ class Relay:
     # ---- state path ------------------------------------------------------------------------------------
 
     def _state_loop(self) -> None:
+        """
+        @brief State thread: send a signed STATE packet to the desktop at state_rate_hz.
+        """
         period = 1.0 / self.args.state_rate_hz
         seq = 0
         last_sent_update = None
@@ -499,6 +582,9 @@ class Relay:
     # ---- control connection ----------------------------------------------------------------------------
 
     def serve(self) -> None:
+        """
+        @brief Open the sockets, start the worker threads and accept desktop control connections until stopped.
+        """
         self.cmd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.cmd_sock.bind((self.args.bind, self.args.cmd_port))
         self.cmd_sock.settimeout(0.2)
@@ -534,11 +620,22 @@ class Relay:
         listener.close()
 
     def _send_state_packet(self, pkt: bytes) -> None:
+        """
+        @brief Send one STATE packet to the current client's state address, if there is one.
+
+        @param pkt Packet bytes.
+        """
         addr = self.client_state_addr  # read at release time: a delayed packet must not outlive its session
         if addr is not None:
             self.state_sock.sendto(pkt, addr)
 
     def _serve_client(self, conn: socket.socket, addr) -> None:
+        """
+        @brief Handle one control connection and close it afterwards.
+
+        @param conn Accepted TCP socket.
+        @param addr Peer address.
+        """
         ctl = rl.JsonLineSocket(conn)
         try:
             self._serve_client_inner(ctl, addr)
@@ -546,6 +643,12 @@ class Relay:
             ctl.close()
 
     def _serve_client_inner(self, ctl: rl.JsonLineSocket, addr) -> None:
+        """
+        @brief Authenticate the desktop, start its session and answer its control messages until it disconnects.
+
+        @param ctl Control channel.
+        @param addr Peer address.
+        """
         with self.lock:
             busy = self.session is not None
         if busy:
@@ -604,7 +707,13 @@ class Relay:
                 return
 
     def _handle_impair(self, ctl, msg: dict) -> None:
-        """Test-only: switch the impairment profile for STATE packets. Refused on anything but the loopback fake robot."""
+        """
+        @brief Test-only: switch the impairment profile for STATE packets. Refused on anything but the loopback fake
+        robot.
+
+        @param ctl Control channel the acknowledgement or refusal is sent on.
+        @param msg impair request.
+        """
         try:
             if self.args.network_interface != "lo" or self._state_imp is None:
                 raise PermissionError("impairments are only allowed on the loopback fake-robot setup")
@@ -619,6 +728,11 @@ class Relay:
             ctl.send({"type": "impair_ack", "ok": False, "message": str(e)})
 
     def _do_release(self, msg: dict) -> None:
+        """
+        @brief Release the onboard controller (after the desktop operator confirms) and start publishing.
+
+        @param msg release request with stand_down and skip.
+        """
         ctl = self.ctl
         self.releasing = True
         try:
@@ -629,6 +743,11 @@ class Relay:
                 print("[RELAY] Skipping release (loopback fake robot only).", flush=True)
             else:
                 def _ask() -> None:
+                    """
+                    @brief Ask the desktop for the pre-release confirmation and wait up to 10 minutes for it.
+
+                    @throws RuntimeError No confirmation in time.
+                    """
                     self.confirm_event.clear()
                     ctl.send({"type": "need_confirm"})
                     if not self.confirm_event.wait(600.0):
@@ -650,7 +769,9 @@ class Relay:
             self.releasing = False
 
     def _end_session(self) -> None:
-        """Client gone (clean or not). Damp if publishing, stop publishing, and forget the session."""
+        """
+        @brief Client gone (clean or not). Damp if publishing, stop publishing, and forget the session.
+        """
         with self.lock:
             was_publishing = self.publish_thread is not None
         if was_publishing:
@@ -673,6 +794,9 @@ class Relay:
         self.write_summary()
 
     def _status_loop(self) -> None:
+        """
+        @brief Status thread: print mode and counters every 5 s.
+        """
         while not self.stop.wait(5.0):
             with self.lock:
                 m = {rl.MODE_STREAMING: "streaming", rl.MODE_ACTIVE: "ACTIVE", rl.MODE_DAMPED: "DAMPED"}[self.mode]
@@ -682,6 +806,9 @@ class Relay:
                   f"lowstate_age={self.state.age_s() * 1000:.0f}ms", flush=True)
 
     def shutdown(self) -> None:
+        """
+        @brief Stop all threads; damp and stop publishing first if LowCmd is being sent.
+        """
         self.stop.set()
         with self.lock:
             publishing = self.publish_thread is not None
@@ -693,6 +820,11 @@ class Relay:
 
 
 def parse_args() -> argparse.Namespace:
+    """
+    @brief Parse the relay command line.
+
+    @return Parsed argparse namespace.
+    """
     p = argparse.ArgumentParser(description="Jetson relay for wireless Go2 deployment.")
     p.add_argument("--network_interface", type=str, help="Robot-facing interface for DDS (eth0 on the Jetson).")
     p.add_argument("--key_file", type=str, default=os.path.expanduser("~/.go2_relay_key"))
@@ -732,6 +864,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    """
+    @brief Relay entry point: create a key with --init_key, or run the relay until signalled.
+
+    @return 0 on a normal exit, 2 on bad arguments.
+    """
     args = parse_args()
     if args.init_key:
         rl.init_key(args.init_key)
@@ -748,6 +885,12 @@ def main() -> int:
     relay = Relay(args, cfg, key)
 
     def _on_signal(signum, _frame) -> None:
+        """
+        @brief SIGINT/SIGTERM handler: shut the relay down safely.
+
+        @param signum Signal number.
+        @param _frame Current stack frame (unused).
+        """
         print(f"\n[RELAY] Signal {signum}: shutting down safely.", flush=True)
         relay.shutdown()
 

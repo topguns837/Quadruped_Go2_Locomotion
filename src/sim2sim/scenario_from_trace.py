@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Turn a real hardware (or sim) policy trace into a replayable scenario YAML.
+"""
+@brief Turn a real hardware (or sim) policy trace into a replayable scenario YAML.
 
-The deploy trace records the command the robot was actually given each tick inside its observation
+@details The deploy trace records the command the robot was actually given each tick inside its observation
 (`obs[:, 6:11]` = [lin_x, lin_y, ang_z, pitch, lean]; see the 47-dim layout in deploy_real.build_observation).
 Manual-slider commands are piecewise-constant, so this collapses consecutive equal commands into
 constant-command segments and writes them with random_commands.write_scenario -- the SAME format
@@ -31,6 +32,17 @@ CMD_SLICE = slice(6, 11)  # command terms within the 47-dim observation
 
 
 def segments_from_trace(path: str, decimals: int, min_seg_s: float) -> tuple[list[dict], float, float]:
+    """
+    @brief Turn the commands recorded in a hardware trace into scenario segments.
+
+    @details Consecutive steps with the same rounded command form one segment; segments shorter than
+    min_seg_s are merged into the previous one.
+
+    @param path policy_trace.npz written by deploy_real.py.
+    @param decimals Decimals the commands are rounded to before grouping.
+    @param min_seg_s Shortest segment kept, in seconds.
+    @return (segments, total duration in s, control period in s).
+    """
     with np.load(path, allow_pickle=True) as z:
         obs = np.asarray(z["obs"], dtype=float)
         t = np.asarray(z["t"], dtype=float) if "t" in z.files else None
@@ -63,6 +75,9 @@ def segments_from_trace(path: str, decimals: int, min_seg_s: float) -> tuple[lis
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: write a scenario YAML that replays a hardware session's commands.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("trace", help="policy_trace.npz from deploy_real.py")
     ap.add_argument("--out", required=True, help="scenario YAML to write")

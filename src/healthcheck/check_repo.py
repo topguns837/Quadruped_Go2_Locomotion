@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Static repo-consistency checks used by the health check (no simulator needed).
+"""
+@brief Static repo-consistency checks used by the health check (no simulator needed).
 
+@details
     python src/healthcheck/check_repo.py links      # relative links in README.md / docs / src READMEs resolve
     python src/healthcheck/check_repo.py paths      # files named by profiles, scenarios and docs exist
     python src/healthcheck/check_repo.py policies   # committed models/*/exported/policy.pt load; dims match profiles
@@ -30,6 +32,11 @@ FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 
 def md_files() -> list[Path]:
+    """
+    @brief The Markdown files whose links are checked: READMEs, CLAUDE.md, docs/ and the model summaries.
+
+    @return Existing paths, the fetched MuJoCo model excluded.
+    """
     files = [REPO / "README.md", REPO / "CLAUDE.md"]
     files += sorted((REPO / "docs").glob("*.md"))
     files += sorted((REPO / "src").rglob("README.md"))
@@ -38,6 +45,11 @@ def md_files() -> list[Path]:
 
 
 def check_links() -> list[str]:
+    """
+    @brief Every relative Markdown link resolves; links inside code fences and HTML comments are ignored.
+
+    @return Problem messages; empty when the check passes.
+    """
     errs = []
     for f in md_files():
         text = FENCE_RE.sub("", COMMENT_RE.sub("", f.read_text(errors="replace")))
@@ -51,6 +63,12 @@ def check_links() -> list[str]:
 
 
 def check_paths() -> list[str]:
+    """
+    @brief Profile policy paths exist, safety profiles carry no policy_path, scenarios have segments, the entry scripts
+    exist and are executable, and the docs no longer use old script names.
+
+    @return Problem messages; empty when the check passes.
+    """
     errs = []
     for prof in sorted((REPO / "src" / "deploy" / "profiles").glob("*.yaml")):
         cfg = yaml.safe_load(prof.read_text())
@@ -81,6 +99,12 @@ def check_paths() -> list[str]:
 
 
 def policy_input_dim(path: Path) -> int:
+    """
+    @brief Input size of a TorchScript policy (columns of its first weight matrix).
+
+    @param path Exported policy.pt.
+    @return The input size.
+    """
     import torch
 
     m = torch.jit.load(str(path), map_location="cpu")
@@ -89,6 +113,11 @@ def policy_input_dim(path: Path) -> int:
 
 
 def check_policies() -> list[str]:
+    """
+    @brief Each deploy profile's policy input divides by its history_length, and every committed export loads.
+
+    @return Problem messages; empty when the check passes.
+    """
     errs = []
     profiles = {p.name: yaml.safe_load(p.read_text()) for p in (REPO / "src/deploy/profiles").glob("*.yaml")}
     for prof_name, cfg in profiles.items():
@@ -113,6 +142,11 @@ def check_policies() -> list[str]:
 
 
 def check_profiles() -> list[str]:
+    """
+    @brief Every training profile loads, declares the right phase count and has a unique experiment_name.
+
+    @return Problem messages; empty when the check passes.
+    """
     import train_profile as tp
 
     errs = []
@@ -132,6 +166,11 @@ def check_profiles() -> list[str]:
 
 
 def main() -> int:
+    """
+    @brief CLI entry point: run the check named by the first argument (links, paths, policies or profiles).
+
+    @return 0 when it passes, 1 on problems, 2 for an unknown check name.
+    """
     which = sys.argv[1] if len(sys.argv) > 1 else ""
     fn = {"links": check_links, "paths": check_paths, "policies": check_policies, "profiles": check_profiles}.get(which)
     if fn is None:

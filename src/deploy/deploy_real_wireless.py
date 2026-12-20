@@ -3,13 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Desktop policy loop for the WIRELESS deployment. deploy_real.py (wired DDS) is left untouched; this is its
-sibling. The policy, observation building, slew limit, tether, ramp, watchdogs and prompts are deploy_real's own
-code, imported unchanged. What differs is only the robot I/O: instead of talking DDS to the robot (impossible
-from a desktop that is not on the robot's 192.168.123.0/24 network), this talks to src/deploy/relay_jetson.py running
-on the Jetson over authenticated UDP/TCP (see relay_link.py).
+"""
+@brief Desktop policy loop for the WIRELESS deployment. deploy_real.py (wired DDS) is left untouched; this is its
+sibling. The policy, observation building, slew limit, tether, ramp, watchdogs and prompts are deploy_real's own code,
+imported unchanged. What differs is only the robot I/O: instead of talking DDS to the robot (impossible from a desktop
+that is not on the robot's 192.168.123.0/24 network), this talks to src/deploy/relay_jetson.py running on the Jetson
+over authenticated UDP/TCP (see relay_link.py).
 
-Differences from the wired run that matter for safety:
+@details Differences from the wired run that matter for safety:
   * the Jetson, not this process, owns the 500 Hz LowCmd heartbeat and damps by itself if commands stop (it
     does not wait for this process to notice a dead link);
   * robot state reaches the policy delayed by the WiFi one-way latency, so it is staler than on the cable. The
@@ -48,14 +49,29 @@ import runlog as rlg  # noqa: E402
 
 
 class RelaySafetyMonitor(dr.SafetyMonitor):
-    """deploy_real's SafetyMonitor plus the relay's health: if the Jetson latched damping or the control
-    connection died, the run is over (reported through the same LinkLost path as a dead link)."""
+    """
+    @brief deploy_real's SafetyMonitor plus the relay's health: if the Jetson latched damping or the control connection
+    died, the run is over (reported through the same LinkLost path as a dead link).
+    """
 
     def __init__(self, *args, relay_client: rl.RelayClient, **kwargs):
+        """
+        @brief Same as SafetyMonitor, plus the relay client whose health is checked every tick.
+
+        @param args Positional arguments for SafetyMonitor.
+        @param relay_client Connected relay client.
+        @param kwargs Keyword arguments for SafetyMonitor.
+        """
         super().__init__(*args, **kwargs)
         self._relay = relay_client
 
     def _raise_if_unsafe(self, snap) -> None:
+        """
+        @brief SafetyMonitor's link and e-stop checks, then the relay's health.
+
+        @param snap State snapshot to check.
+        @throws LinkLost The relay latched damping or the control connection died.
+        """
         super()._raise_if_unsafe(snap)
         try:
             self._relay.raise_if_unhealthy()
@@ -64,7 +80,9 @@ class RelaySafetyMonitor(dr.SafetyMonitor):
 
 
 class _DurationReached(Exception):
-    """--duration_s elapsed: a normal, clean end of a timed run."""
+    """
+    @brief --duration_s elapsed: a normal, clean end of a timed run.
+    """
 
 
 LOOP_THRESHOLDS = (20.0, 25.0, 40.0)  # ms: the 50 Hz period is 20 ms, so anything over it is an overrun
@@ -79,6 +97,11 @@ METRIC_COLUMNS = [
 
 
 def _git_info() -> dict:
+    """
+    @brief Commit and number of dirty files of this checkout, for the run metadata.
+
+    @return {commit, dirty_files}, or {unavailable} when git cannot be run.
+    """
     try:
         import subprocess
         here = os.path.dirname(os.path.abspath(__file__))
@@ -90,11 +113,21 @@ def _git_info() -> dict:
 
 
 class Conductor(threading.Thread):
-    """Walks the impairment schedule: at each phase boundary tells the relay and the local shim to switch. Runs in a
-    thread so a slow acknowledgement can never delay the 50 Hz control loop. On any failure it records the error and
-    the control loop stops the run (an unacknowledged impairment would make the logs lie about what was applied)."""
+    """
+    @brief Walks the impairment schedule: at each phase boundary tells the relay and the local shim to switch. Runs in a
+    thread so a slow acknowledgement can never delay the 50 Hz control loop. On any failure it records the error and the
+    control loop stops the run (an unacknowledged impairment would make the logs lie about what was applied).
+    """
 
     def __init__(self, client, schedule, t0_mono: float, log):
+        """
+        @brief Prepare the schedule thread (daemon); call start() to run it.
+
+        @param client Relay client used to switch the impairment.
+        @param schedule [(start_s, end_s, phase, profile)] from impair.build_schedule.
+        @param t0_mono Monotonic time the schedule starts at.
+        @param log RunLog, for the phase start times.
+        """
         super().__init__(name="impair-conductor", daemon=True)
         self.client, self.schedule, self.t0, self.log = client, schedule, t0_mono, log
         self.stop = threading.Event()
@@ -102,6 +135,9 @@ class Conductor(threading.Thread):
         self.phase_started = {}
 
     def run(self) -> None:
+        """
+        @brief Switch the impairment at each phase start; record the first error and stop.
+        """
         for start, _end, phase, profile in self.schedule:
             wait = self.t0 + start - time.monotonic()
             if wait > 0 and self.stop.wait(wait):
@@ -115,6 +151,11 @@ class Conductor(threading.Thread):
 
 
 def parse_all_args() -> tuple[argparse.Namespace, argparse.Namespace]:
+    """
+    @brief Parse the relay options, then pass the rest to deploy_real's parser.
+
+    @return (relay options, deploy_real options).
+    """
     relay_parser = argparse.ArgumentParser(add_help=False, description="Wireless deployment (relay) options.")
     relay_parser.add_argument("--relay_host", type=str, help="Jetson address reachable from this machine (required).")
     relay_parser.add_argument("--relay_key_file", type=str, default=os.path.expanduser("~/.go2_relay_key"),
@@ -159,12 +200,25 @@ def parse_all_args() -> tuple[argparse.Namespace, argparse.Namespace]:
 
 
 def _raise_keyboard_interrupt(signum, _frame) -> None:
+    """
+    @brief SIGTERM handler that runs the same damp-and-exit path as Ctrl+C.
+
+    @param signum Signal number (unused).
+    @param _frame Current stack frame (unused).
+    @throws KeyboardInterrupt Always.
+    """
     raise KeyboardInterrupt
 
 
 def main() -> int:
     # Make Ctrl+C AND a plain `kill` (SIGTERM) run the same damp-and-exit path below. Python ignores SIGINT if it
     # was started as a background job, and by default SIGTERM would end the process with no exit damping at all.
+    """
+    @brief Wireless deploy entry point: drive the robot through the Jetson relay with deploy_real's control loop.
+
+    @return Exit code: 0 completed or interrupted, 1 relay setup failed, 2 bad arguments, 3 stopped early (e-stop,
+    fault, lost link, relay error or exception).
+    """
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     relay_args, args = parse_all_args()
@@ -327,6 +381,9 @@ def main() -> int:
     metrics_stop = threading.Event()
 
     def _metrics_loop() -> None:
+        """
+        @brief Once a second, write the link, loop-timing and host metrics row.
+        """
         cpu, nic = rlg.ProcCpu(), rlg.NetCounters(relay_args.log_nic)
         next_t = time.monotonic() + 1.0
         while not metrics_stop.wait(max(0.0, next_t - time.monotonic())):
@@ -380,6 +437,9 @@ def main() -> int:
                 seen_buttons: set[str] = set()
 
                 def _pause_poll() -> None:
+                    """
+                    @brief While paused for hoisting: print controller button changes and keep the safety checks live.
+                    """
                     nonlocal seen_buttons
                     pressed = {
                         n for n, v in dr.decode_controller_buttons(state.snapshot().wireless_remote).items() if v

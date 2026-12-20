@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Installation script for the 'quadruped_go2_locomotion' python package."""
+"""
+@brief Installation script for the 'quadruped_go2_locomotion' python package.
+"""
 
 import os
 

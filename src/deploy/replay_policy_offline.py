@@ -3,12 +3,13 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Feeds a recording from collect_still_observations.py through the exported policy completely offline --
-pure Python, no Isaac Sim/Kit, no unitree_sdk2py, no DDS, no robot, and deliberately NO safety code
-(no clamp_step, no tether_limit, no watchdogs): the entire point is seeing the policy's raw, unfiltered
-opinion on real sensor data before any safety layer ever gets a chance to intervene.
+"""
+@brief Feeds a recording from collect_still_observations.py through the exported policy completely offline -- pure
+Python, no Isaac Sim/Kit, no unitree_sdk2py, no DDS, no robot, and deliberately NO safety code (no clamp_step, no
+tether_limit, no watchdogs): the entire point is seeing the policy's raw, unfiltered opinion on real sensor data before
+any safety layer ever gets a chance to intervene.
 
-last_action is NOT in the recording (there was no policy running during collection) -- it is
+@details last_action is NOT in the recording (there was no policy running during collection) -- it is
 reconstructed here, starting at zero and updating from the POLICY'S OWN previous output each tick, same
 as it would behave live. This makes the replay closed-loop in the action-feedback sense (the obs the
 policy sees include its own prior output) even though the underlying physical states are pre-recorded,
@@ -33,6 +34,11 @@ ACTION_WARN_THRESHOLD = 1.0  # |action| above this -> flagged; action_scale=0.25
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(
         description="Offline, safety-code-free replay of a recorded observation log through the exported policy."
     )
@@ -56,6 +62,9 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Feed a recorded observation log through the exported policy and report the actions; no robot involved.
+    """
     args = parse_args()
     # network_interface is irrelevant here (nothing ever touches the network) but load_config requires it
     # to be set somewhere -- satisfy that validation with a clearly-labeled placeholder.

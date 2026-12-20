@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Script to an environment with random action agent."""
+"""
+@brief Script to an environment with random action agent.
+"""
 
 """Launch Isaac Sim Simulator first."""
 
@@ -42,7 +44,9 @@ import quadruped_go2_locomotion  # noqa: F401
 
 
 def main():
-    """Random actions agent with Isaac Lab environment."""
+    """
+    @brief Random actions agent with Isaac Lab environment.
+    """
     # create environment configuration
     env_cfg = parse_env_cfg(
         args_cli.task, device=args_cli.device, num_envs=args_cli.num_envs, use_fabric=not args_cli.disable_fabric

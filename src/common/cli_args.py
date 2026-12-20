@@ -3,6 +3,13 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+"""
+@brief Command-line helpers shared by training, play and eval: RSL-RL flags and Hydra log placement.
+
+@details Adds the RSL-RL runner arguments to an argparse parser, folds the parsed values into the agent
+config, and routes Hydra's per-launch folder under logs/hydra/.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -14,10 +21,10 @@ if TYPE_CHECKING:
 
 
 def add_rsl_rl_args(parser: argparse.ArgumentParser):
-    """Add RSL-RL arguments to the parser.
+    """
+    @brief Add RSL-RL arguments to the parser.
 
-    Args:
-        parser: The parser to add the arguments to.
+    @param parser The parser to add the arguments to.
     """
     # create a new argument group
     arg_group = parser.add_argument_group("rsl_rl", description="Arguments for RSL-RL agent.")
@@ -47,14 +54,12 @@ def add_rsl_rl_args(parser: argparse.ArgumentParser):
 
 
 def parse_rsl_rl_cfg(task_name: str, args_cli: argparse.Namespace) -> RslRlBaseRunnerCfg:
-    """Parse configuration for RSL-RL agent based on inputs.
+    """
+    @brief Parse configuration for RSL-RL agent based on inputs.
 
-    Args:
-        task_name: The name of the environment.
-        args_cli: The command line arguments.
-
-    Returns:
-        The parsed configuration for RSL-RL agent based on inputs.
+    @param task_name The name of the environment.
+    @param args_cli The command line arguments.
+    @return The parsed configuration for RSL-RL agent based on inputs.
     """
     from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 
@@ -65,14 +70,12 @@ def parse_rsl_rl_cfg(task_name: str, args_cli: argparse.Namespace) -> RslRlBaseR
 
 
 def update_rsl_rl_cfg(agent_cfg: RslRlBaseRunnerCfg, args_cli: argparse.Namespace):
-    """Update configuration for RSL-RL agent based on inputs.
+    """
+    @brief Update configuration for RSL-RL agent based on inputs.
 
-    Args:
-        agent_cfg: The configuration for RSL-RL agent.
-        args_cli: The command line arguments.
-
-    Returns:
-        The updated configuration for RSL-RL agent based on inputs.
+    @param agent_cfg The configuration for RSL-RL agent.
+    @param args_cli The command line arguments.
+    @return The updated configuration for RSL-RL agent based on inputs.
     """
     # override the default configuration with CLI arguments
     if hasattr(args_cli, "seed") and args_cli.seed is not None:
@@ -99,10 +102,15 @@ def update_rsl_rl_cfg(agent_cfg: RslRlBaseRunnerCfg, args_cli: argparse.Namespac
 
 
 def with_hydra_log_dir(hydra_args: list[str]) -> list[str]:
-    """Send Hydra's per-launch working dir to ``logs/hydra/<date>/<time>`` instead of a top-level ``outputs/``.
+    """
+    @brief Send Hydra's per-launch working dir to ``logs/hydra/<date>/<time>`` instead of a top-level ``outputs/``.
 
+    @details
     Hydra otherwise creates ``outputs/<date>/<time>/`` in the CWD on every launch (each holding only a hydra.log).
     An explicit ``hydra.run.dir=...`` from the caller wins.
+
+    @param hydra_args Hydra overrides left over after argparse (the trailing key=value arguments).
+    @return hydra_args plus a hydra.run.dir override, or hydra_args unchanged when the caller already set one.
     """
     if any(a.startswith("hydra.run.dir=") for a in hydra_args):
         return hydra_args

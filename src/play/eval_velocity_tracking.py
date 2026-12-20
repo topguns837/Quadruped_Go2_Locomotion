@@ -3,9 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Isaac-vs-MuJoCo velocity/pitch/lean-tracking comparison: one checkpoint, one short scripted command set, both sims.
+"""
+@brief Isaac-vs-MuJoCo velocity/pitch/lean-tracking comparison: one checkpoint, one short scripted command set, both
+sims.
 
-Runs a short, fixed set of commanded [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean] segments (the same values
+@details Runs a short, fixed set of commanded [lin_vel_x, lin_vel_y, ang_vel_z, pitch, lean] segments (the same values
 as `src/sim2sim/scenarios/basic.yaml`'s velocity and pitch/lean rows, minus its stand_end repeat) through the SAME
 policy weights on Isaac Lab (the training engine) and MuJoCo (`src/sim2sim/sim2sim_mujoco.py`'s engine, run
 in-process as a library, not a subprocess), and prints one RMS-tracking-error table comparing the two.
@@ -134,14 +136,28 @@ SETTLE_S = s2s.SEGMENT_SETTLE_S  # exclude the same post-command-change transien
 
 
 def _rms(errors: list[float]) -> float:
+    """
+    @brief Root mean square of a list of errors.
+
+    @param errors Error samples.
+    @return The RMS, or NaN for an empty list.
+    """
     return float(np.sqrt(np.mean(np.square(errors)))) if errors else float("nan")
 
 
 def run_isaac(env, policy, dt: float) -> tuple[dict[str, dict[str, float]], dict[str, np.ndarray]]:
-    """Steps `env` (already created, already reset) through SEGMENTS, returns ({segment: {axis: rms_error}},
-    {segment: mean_joint_pos_isaac_order}) -- the latter is absolute joint angles (radians, NOT relative to
-    default), averaged over the same settled window, for comparing standing POSE against real hardware
-    (see --real_obs_log), not just velocity-tracking error."""
+    """
+    @brief Steps `env` (already created, already reset) through SEGMENTS, returns ({segment: {axis: rms_error}},
+    {segment: mean_joint_pos_isaac_order}) -- the latter is absolute joint angles (radians, NOT relative to default),
+    averaged over the same settled window, for comparing standing POSE against real hardware (see --real_obs_log), not
+    just velocity-tracking error.
+
+    @param env RSL-RL wrapped Isaac Lab env, created and reset, with one robot.
+    @param policy Inference policy: observations in, actions out.
+    @param dt Control period in seconds.
+    @return ({segment: {axis: rms_error}}, {segment: mean_joint_pos_isaac_order}); joint angles are absolute radians
+    averaged over the settled window.
+    """
     cmd_term = env.unwrapped.command_manager.get_term("base_velocity")
     cmd_term.enable_manual_override()
     robot = env.unwrapped.scene["robot"]
@@ -178,7 +194,13 @@ def run_isaac(env, policy, dt: float) -> tuple[dict[str, dict[str, float]], dict
 
 
 def auto_mujoco_config(checkpoint: str, policy_path: str) -> str:
-    """The deploy profile of the committed model; for any other checkpoint the only one whose layout fits it."""
+    """
+    @brief The deploy profile of the committed model; for any other checkpoint the only one whose layout fits it.
+
+    @param checkpoint Checkpoint being evaluated.
+    @param policy_path Exported TorchScript policy of that checkpoint.
+    @return Path of the deploy profile to use. Exits with an error when no single profile fits.
+    """
     profile = model_paths.deploy_profile_for(checkpoint)
     if profile:
         return profile
@@ -198,8 +220,16 @@ def auto_mujoco_config(checkpoint: str, policy_path: str) -> str:
 
 
 def trained_mujoco_config(interface, base_profile: str | None, policy_path: str, output_dir: str) -> str:
-    """Write the deploy profile MuJoCo should read: ``base_profile`` (joint order, pose, timing) with the history,
-    gains, filter and action scale the model was trained with."""
+    """
+    @brief Write the deploy profile MuJoCo should read: ``base_profile`` (joint order, pose, timing) with the history,
+    gains, filter and action scale the model was trained with.
+
+    @param interface The model's PolicyInterface (src/play/policy_interface.py).
+    @param base_profile Deploy profile to start from; None takes the first profile in src/deploy/profiles/.
+    @param policy_path Exported policy written into the profile's policy_path.
+    @param output_dir Folder the generated mujoco_config.yaml is written to.
+    @return Path of the written mujoco_config.yaml.
+    """
     if base_profile is None:
         profiles = os.path.join(model_paths.REPO_ROOT, "src", "deploy", "profiles", "*.yaml")
         base_profile = sorted(glob.glob(profiles))[0]
@@ -216,9 +246,15 @@ def trained_mujoco_config(interface, base_profile: str | None, policy_path: str,
 
 
 def run_mujoco(policy_path: str, config_path: str) -> tuple[dict[str, dict[str, float]], dict[str, np.ndarray]]:
-    """Same SEGMENTS, same metrics (tracking error + mean joint pose), MuJoCo's own physics (nominal: hardware
-    motor limits, no speed cap, no action delay, armature = s2s.ARMATURE's current default -- see module
-    docstring)."""
+    """
+    @brief Same SEGMENTS, same metrics (tracking error + mean joint pose), MuJoCo's own physics (nominal: hardware motor
+    limits, no speed cap, no action delay, armature = s2s.ARMATURE's current default -- see module docstring).
+
+    @param policy_path Exported TorchScript policy.
+    @param config_path Deploy profile with the joint order, pose, gains and timing to use.
+    @return ({segment: {axis: rms_error}}, {segment: mean_joint_pos_isaac_order}); joint angles are absolute radians
+    averaged over the settled window.
+    """
     model, _ = s2s.build_model()
     cfg = s2s.load_sim_config(config_path, policy_path)
     sdk_to_isaac, _ = s2s.deploy_real.build_joint_index_maps(cfg)
@@ -275,9 +311,16 @@ def run_mujoco(policy_path: str, config_path: str) -> tuple[dict[str, dict[str, 
 
 
 def load_real_standing_state(path: str, cfg, sdk_to_isaac: list[int]) -> dict[str, object]:
-    """Loads a collect_still_observations.py recording and reduces it to the same steady-state summary
-    computed for the "stand" segment above: mean joint_pos (isaac order, absolute radians), pitch, lean,
-    ang_z, lin_x, lin_y -- so it can be compared directly against Isaac/MuJoCo's own idea of "standing"."""
+    """
+    @brief Loads a collect_still_observations.py recording and reduces it to the same steady-state summary computed for
+    the "stand" segment above: mean joint_pos (isaac order, absolute radians), pitch, lean, ang_z, lin_x, lin_y -- so it
+    can be compared directly against Isaac/MuJoCo's own idea of "standing".
+
+    @param path collect_still_observations.py .npz recording.
+    @param cfg DeployConfig of the profile in use (kept for the call signature).
+    @param sdk_to_isaac Index map from SDK joint order to Isaac joint order.
+    @return {joint_pos, pitch, lean, ang_z, lin_x, lin_y, num_samples}.
+    """
     log = np.load(path)
     joint_pos_sdk = log["joint_pos"]  # (N, 12), SDK order
     joint_pos_isaac = joint_pos_sdk[:, sdk_to_isaac]  # (N, 12), isaac order
@@ -306,9 +349,16 @@ def print_real_vs_sim_pose_report(
     real: dict[str, object], isaac_stand_joint_pos: np.ndarray, mujoco_stand_joint_pos: np.ndarray,
     isaac_joint_order: list[str],
 ) -> None:
-    """Compares the real robot's recorded standing pose against what Isaac/MuJoCo converge to for the same
-    zero-command "stand" segment -- this is the "is the real robot's natural resting pose different from what
-    the policy thinks standing looks like" check, independent of velocity tracking."""
+    """
+    @brief Compares the real robot's recorded standing pose against what Isaac/MuJoCo converge to for the same
+    zero-command "stand" segment -- this is the "is the real robot's natural resting pose different from what the policy
+    thinks standing looks like" check, independent of velocity tracking.
+
+    @param real Summary from load_real_standing_state.
+    @param isaac_stand_joint_pos Isaac's mean joint angles over the stand segment (Isaac order, rad).
+    @param mujoco_stand_joint_pos MuJoCo's mean joint angles over the stand segment (Isaac order, rad).
+    @param isaac_joint_order Joint names in Isaac order, for the row labels.
+    """
     print("\n" + "=" * 70)
     print(f"REAL vs ISAAC vs MUJOCO -- standing pose ({real['num_samples']} real samples)")
     print("=" * 70)
@@ -330,6 +380,13 @@ def print_real_vs_sim_pose_report(
 
 
 def print_report(isaac: dict, mujoco: dict, checkpoint_path: str) -> None:
+    """
+    @brief Print the per-segment RMS tracking errors of Isaac and MuJoCo side by side.
+
+    @param isaac Per-segment, per-axis RMS errors from run_isaac.
+    @param mujoco Per-segment, per-axis RMS errors from run_mujoco.
+    @param checkpoint_path Checkpoint evaluated, for the title.
+    """
     width = 24 + 10 * len(AXES)
     print("\n" + "=" * width)
     print(f"VELOCITY / PITCH / LEAN TRACKING: Isaac vs MuJoCo -- {checkpoint_path}")
@@ -357,6 +414,12 @@ def print_report(isaac: dict, mujoco: dict, checkpoint_path: str) -> None:
 
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
+    """
+    @brief Run the SEGMENTS in Isaac Sim and in MuJoCo with the same policy and print the comparison.
+
+    @param env_cfg Environment config, resolved by Hydra from the task registry and the CLI overrides.
+    @param agent_cfg RSL-RL runner config, resolved the same way.
+    """
     agent_cfg: RslRlBaseRunnerCfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.num_envs = 1  # one clean env: deterministic, matches MuJoCo's own single simulated robot
     env_cfg.seed = agent_cfg.seed

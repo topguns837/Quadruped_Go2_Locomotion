@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Report on a policy driven with the SAME random command schedule in Isaac and in MuJoCo.
+"""
+@brief Report on a policy driven with the SAME random command schedule in Isaac and in MuJoCo.
 
-Read-only: no simulator, no policy, only numpy + yaml. For every seed it reads three files written by
+@details Read-only: no simulator, no policy, only numpy + yaml. For every seed it reads three files written by
 `src/sim2sim/run_sim2sim_eval.sh` into one directory:
 
     seed<N>.yaml          the command schedule (src/sim2sim/random_commands.py)
@@ -43,6 +44,12 @@ SIMS = ("isaac", "mujoco")
 
 
 def load_trace(path: str) -> dict[str, np.ndarray]:
+    """
+    @brief Load every array of a trace .npz, skipping object arrays.
+
+    @param path Trace .npz file.
+    @return {field: array}.
+    """
     out = {}
     with np.load(path, allow_pickle=False) as z:
         for k in z.files:
@@ -54,7 +61,12 @@ def load_trace(path: str) -> dict[str, np.ndarray]:
 
 
 def pitch_lean(quat_wxyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(pitch, lean/roll) per step; the same XYZ-Euler convention as deploy_real.quat_to_pitch_lean."""
+    """
+    @brief (pitch, lean/roll) per step; the same XYZ-Euler convention as deploy_real.quat_to_pitch_lean.
+
+    @param quat_wxyz Base orientation per step, shape (T, 4), w first.
+    @return (pitch, lean), each shape (T,), in radians.
+    """
     w, x, y, z = (quat_wxyz[:, i] for i in range(4))
     roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     pitch = np.arcsin(np.clip(2.0 * (w * y - z * x), -1.0, 1.0))
@@ -62,7 +74,14 @@ def pitch_lean(quat_wxyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def segment_index(segments: list[dict], dt: float, n_steps: int) -> tuple[np.ndarray, np.ndarray]:
-    """Per step: the segment id and the commanded 5-vector."""
+    """
+    @brief Per step: the segment id and the commanded 5-vector.
+
+    @param segments Scenario segments, each with duration and command.
+    @param dt Control period in seconds.
+    @param n_steps Number of steps in the trace; the result is truncated to it.
+    @return (segment id per step, command per step).
+    """
     seg_id, cmds = [], []
     for i, s in enumerate(segments):
         n = round(float(s["duration"]) / dt)
@@ -73,6 +92,17 @@ def segment_index(segments: list[dict], dt: float, n_steps: int) -> tuple[np.nda
 
 
 def analyse(trace: dict[str, np.ndarray], segments: list[dict], settle_s: float) -> dict:
+    """
+    @brief Tracking errors, falls and torques of one trace against its scenario.
+
+    @details Steps within settle_s of a segment start or a fall reset, and fallen steps, are left out of
+    the error statistics.
+
+    @param trace Trace fields from load_trace.
+    @param segments Scenario segments the trace was run with.
+    @param settle_s Seconds excluded after each command change or fall.
+    @return {total, segments, err, valid, seg_id, cmd}: totals, per-segment rows and the per-step data.
+    """
     dt = float(trace["dt"])
     n = min(len(trace["root_quat"]), sum(round(float(s["duration"]) / dt) for s in segments))
     seg_id, cmd = segment_index(segments, dt, n)
@@ -134,10 +164,23 @@ def analyse(trace: dict[str, np.ndarray], segments: list[dict], settle_s: float)
 
 
 def fmt_cmd(c: list[float]) -> str:
+    """
+    @brief Format a command vector as [+0.50 -0.20 ...].
+
+    @param c Command values.
+    @return The formatted text.
+    """
     return "[" + " ".join(f"{v:+.2f}" for v in c) + "]"
 
 
 def correlation(a: list[float], b: list[float]) -> float:
+    """
+    @brief Pearson correlation of two series over the entries where both are finite.
+
+    @param a First series.
+    @param b Second series.
+    @return The correlation, or NaN with fewer than 3 points or a constant series.
+    """
     a, b = np.array(a), np.array(b)
     ok = np.isfinite(a) & np.isfinite(b)
     if ok.sum() < 3 or a[ok].std() < 1e-9 or b[ok].std() < 1e-9:
@@ -146,6 +189,12 @@ def correlation(a: list[float], b: list[float]) -> float:
 
 
 def discover_seeds(directory: str) -> list[int]:
+    """
+    @brief Seeds with a complete set: `seed<N>.yaml` plus an Isaac and a MuJoCo trace.
+
+    @param directory Folder to search.
+    @return Sorted seed numbers.
+    """
     seeds = []
     for p in glob.glob(os.path.join(directory, "seed*.yaml")):
         m = re.fullmatch(r"seed(\d+)\.yaml", os.path.basename(p))
@@ -155,6 +204,15 @@ def discover_seeds(directory: str) -> list[int]:
 
 
 def build_report(directory: str, settle_s: float, title: str) -> str:
+    """
+    @brief Compare Isaac and MuJoCo over every complete seed and write a Markdown report.
+
+    @param directory Folder with `seed<N>.yaml` and `seed<N>_{isaac,mujoco}.npz`.
+    @param settle_s Seconds excluded after each command change or fall.
+    @param title Report heading.
+    @return The report as Markdown.
+    @throws SystemExit No complete seed set in directory.
+    """
     seeds = discover_seeds(directory)
     if not seeds:
         raise SystemExit(f"no complete seed<N>.yaml + seed<N>_isaac.npz + seed<N>_mujoco.npz sets in {directory}")
@@ -180,6 +238,12 @@ def build_report(directory: str, settle_s: float, title: str) -> str:
 
     # ---- aggregate over all seeds (pool the valid samples) ----
     def pooled(sim: str) -> dict:
+        """
+        @brief Totals for one simulator with the valid samples of all seeds pooled.
+
+        @param sim isaac or mujoco.
+        @return {term RMS errors, falls, seg_falls, peak_tau, rms_tau}.
+        """
         errs = {t: np.concatenate([r[sim]["err"][t][r[sim]["valid"]] for r in results.values()]) for t in TERMS}
         tot = {t: float(np.sqrt((errs[t] ** 2).mean())) for t in TERMS}
         tot["falls"] = sum(r[sim]["total"]["falls"] for r in results.values())
@@ -204,6 +268,13 @@ def build_report(directory: str, settle_s: float, title: str) -> str:
 
     # ---- standing vs moving vs high-demand ----
     def bucket(sim: str, pick) -> dict:
+        """
+        @brief RMS errors over the segments whose command matches a filter, for one simulator.
+
+        @param sim isaac or mujoco.
+        @param pick Predicate on a segment's command array.
+        @return {n, lin_xy, ang_z, pitch, lean, height}.
+        """
         rows = [(r[sim]["segments"][i], r["segs"][i]) for r in results.values() for i in range(len(r["segs"]))]
         sel = [row for row, _ in rows if pick(np.array(row["command"]))]
         out_d = {"n": len(sel)}
@@ -275,6 +346,9 @@ def build_report(directory: str, settle_s: float, title: str) -> str:
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: print the report and optionally write it to --out.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dir", required=True, help="directory with seed<N>.yaml and seed<N>_{isaac,mujoco}.npz")
     parser.add_argument("--settle_s", type=float, default=1.0, help="seconds excluded after each command change/fall")

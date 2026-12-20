@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Rebuild the policy's input layer in play / eval from the settings saved with the model.
+"""
+@brief Rebuild the policy's input layer in play / eval from the settings saved with the model.
 
+@details
 Training writes ``<run>/params/env.yaml`` next to every checkpoint. It records which observation terms the policy was
 trained on and in what order, how many frames were stacked, how wide the command was, how joint velocity was filtered
 and which joint gains the actuators had. Without it, play / eval build the environment from today's ``env_cfg.py`` and
@@ -42,11 +44,20 @@ _FULL_COMMAND = 6  # [lin_x, lin_y, ang_z, pitch, lean, height]; earlier models 
 
 
 class UnsupportedModel(RuntimeError):
-    """The current environment cannot reproduce what this model was trained on."""
+    """
+    @brief The current environment cannot reproduce what this model was trained on.
+    """
 
 
 @dataclass(frozen=True)
 class Term:
+    """
+    @brief One saved observation term: name, function, parameters, clip and scale.
+
+    @details func is the function name without its module, because the module path has moved between
+    repository layouts.
+    """
+
     name: str
     func: str  # function name without its module: the module path has moved between repository layouts
     params: dict
@@ -56,16 +67,28 @@ class Term:
 
 @dataclass(frozen=True)
 class Group:
+    """
+    @brief One saved observation group: its terms in order and its history length (None for one frame).
+    """
+
     terms: tuple[Term, ...]
     history_length: int | None  # None: single frame
 
     def term(self, name: str) -> Term | None:
+        """
+        @brief Look up a term of this group by name.
+
+        @param name Observation term name, e.g. joint_vel.
+        @return The Term, or None when the group has no such term.
+        """
         return next((t for t in self.terms if t.name == name), None)
 
 
 @dataclass(frozen=True)
 class PolicyInterface:
-    """What one model was trained with, as far as play / eval need it."""
+    """
+    @brief What one model was trained with, as far as play / eval need it.
+    """
 
     policy: Group
     critic: Group | None  # None: the critic read the policy's observations
@@ -77,30 +100,69 @@ class PolicyInterface:
     problems: tuple[str, ...]  # reasons the observations cannot be rebuilt
 
     def frame_width(self, group: Group) -> int:
+        """
+        @brief Width of one observation frame of a group.
+
+        @details Each term's width comes from _TERMS; the command term's width is command_width.
+
+        @param group Saved observation group.
+        @return Number of values in one frame.
+        """
         widths = (_TERMS.get(t.name, (0, None))[0] for t in group.terms)
         return sum(self.command_width if w is None else w for w in widths)
 
     def input_dim(self, group: Group) -> int:
+        """
+        @brief Network input size for a group: frame width times history length.
+
+        @param group Saved observation group.
+        @return Number of input values.
+        """
         return self.frame_width(group) * (group.history_length or 1)
 
     @property
     def actor_dim(self) -> int:
+        """
+        @brief Actor input size.
+
+        @return Number of actor inputs.
+        """
         return self.input_dim(self.policy)
 
     @property
     def critic_dim(self) -> int:
+        """
+        @brief Critic input size (the policy group's when the critic had no group of its own).
+
+        @return Number of critic inputs.
+        """
         return self.input_dim(self.critic or self.policy)
 
     @property
     def joint_vel_cutoff_hz(self) -> float | None:
+        """
+        @brief Cutoff of the joint_vel low-pass filter the model was trained with.
+
+        @return Cutoff in Hz, or None when joint_vel is not a JointVelFiltered term.
+        """
         term = self.policy.term("joint_vel")
         return term.params.get("cutoff_hz") if term and term.func == "JointVelFiltered" else None
 
     def gains(self, attribute: str) -> list[float]:
-        """The distinct ``stiffness`` or ``damping`` values over the actuator groups."""
+        """
+        @brief The distinct ``stiffness`` or ``damping`` values over the actuator groups.
+
+        @param attribute stiffness or damping.
+        @return Sorted distinct values.
+        """
         return sorted({float(a[attribute]) for a in self.actuators.values()})
 
     def describe(self) -> str:
+        """
+        @brief One printable summary of the model's inputs, command width, filter and gains.
+
+        @return Two-line text for the [INFO] Model inputs log line.
+        """
         frames = self.policy.history_length or 1
         gains = "/".join(",".join(f"{v:g}" for v in self.gains(a)) for a in ("stiffness", "damping"))
         cutoff = self.joint_vel_cutoff_hz
@@ -117,14 +179,37 @@ class PolicyInterface:
 
 
 def record_path(checkpoint: str) -> str:
+    """
+    @brief Path of the params/env.yaml that belongs to a checkpoint.
+
+    @param checkpoint Checkpoint file (`model_<N>.pt`); its run folder holds params/env.yaml.
+    @return Path of params/env.yaml in the checkpoint's run folder (not checked for existence).
+    """
     return os.path.join(os.path.dirname(os.path.abspath(checkpoint)), "params", "env.yaml")
 
 
 def _tuple(value):
+    """
+    @brief Turn a YAML list into a tuple; any other value is returned unchanged.
+
+    @param value Value from the record.
+    @return A tuple for a list, otherwise value.
+    """
     return tuple(value) if isinstance(value, list) else value
 
 
 def _parse_group(name: str, raw: dict, problems: list[str]) -> Group:
+    """
+    @brief Build a Group from one observation group of the record.
+
+    @details Terms that no longer exist or use an unknown function are still parsed, and the reason is
+    appended to problems.
+
+    @param name Group name (policy or critic), used in problem messages.
+    @param raw The group's mapping from params/env.yaml.
+    @param problems List the reasons the group cannot be rebuilt are appended to.
+    @return The parsed Group.
+    """
     terms = []
     for term_name, term in raw.items():
         if term_name in _GROUP_SETTINGS or not isinstance(term, dict):
@@ -140,13 +225,30 @@ def _parse_group(name: str, raw: dict, problems: list[str]) -> Group:
 
 
 def _read_record(stream) -> dict:
-    """Reads Isaac Lab's config dumps: ``!!python/*`` tags become plain lists, mappings and strings. Runs no code."""
+    """
+    @brief Reads Isaac Lab's config dumps: ``!!python/*`` tags become plain lists, mappings and strings. Runs no code.
+
+    @param stream Open text stream of params/env.yaml.
+    @return The record as plain dicts, lists and scalars.
+    """
     import yaml
 
     class RecordLoader(yaml.SafeLoader):
+        """
+        @brief SafeLoader subclass that receives the python/* tag constructor.
+        """
+
         pass
 
     def plain(loader, _suffix, node):
+        """
+        @brief Construct a python/* tagged node as the plain YAML value it wraps.
+
+        @param loader The loader in use.
+        @param _suffix Tag suffix after python/ (unused).
+        @param node Tagged YAML node.
+        @return A list, dict or string.
+        """
         if isinstance(node, yaml.SequenceNode):
             return loader.construct_sequence(node, deep=True)
         if isinstance(node, yaml.MappingNode):
@@ -167,7 +269,13 @@ def _command_width(policy: Group, ranges: dict) -> int:
 
 
 def load_interface(checkpoint: str) -> PolicyInterface | None:
-    """The interface recorded beside ``checkpoint``, or None when it has no ``params/env.yaml``."""
+    """
+    @brief The interface recorded beside ``checkpoint``, or None when it has no ``params/env.yaml``.
+
+    @param checkpoint Checkpoint file (`model_<N>.pt`); its run folder holds params/env.yaml.
+    @return The model's PolicyInterface, or None.
+    @throws UnsupportedModel params/env.yaml exists but cannot be read.
+    """
     import yaml
 
     path = record_path(checkpoint)
@@ -205,7 +313,12 @@ def load_interface(checkpoint: str) -> PolicyInterface | None:
 
 
 def override_keys(hydra_args: list[str]) -> set[str]:
-    """The config paths the user set on the command line (``env.x=1``, ``+agent.y=2``, ``~env.z``)."""
+    """
+    @brief The config paths the user set on the command line (``env.x=1``, ``+agent.y=2``, ``~env.z``).
+
+    @param hydra_args Hydra arguments left after argparse.
+    @return Set of dotted config paths, without the + and ~ prefixes.
+    """
     return {
         arg.split("=", 1)[0].lstrip("+~")
         for arg in hydra_args
@@ -214,10 +327,24 @@ def override_keys(hydra_args: list[str]) -> set[str]:
 
 
 def _overridden(path: str, keys) -> bool:
+    """
+    @brief True when a config path, one of its parents or one of its children was set on the command line.
+
+    @param path Dotted config path.
+    @param keys Paths from override_keys.
+    @return Whether the path is covered by an override.
+    """
     return any(path == k or path.startswith(k + ".") or k.startswith(path + ".") for k in keys)
 
 
 def _same(a, b) -> bool:
+    """
+    @brief Deep equality for config values: lists and tuples compare alike, numbers with math.isclose.
+
+    @param a First value.
+    @param b Second value.
+    @return Whether the values match.
+    """
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(map(_same, a, b))
     if isinstance(a, dict) and isinstance(b, dict):
@@ -228,7 +355,13 @@ def _same(a, b) -> bool:
 
 
 def _robot_problems(interface: PolicyInterface, env_cfg) -> list[str]:
-    """Differences in the robot itself. Those are refused: play must not quietly change the physics."""
+    """
+    @brief Differences in the robot itself. Those are refused: play must not quietly change the physics.
+
+    @param interface Interface read from the model's params/env.yaml.
+    @param env_cfg Environment config of the current task.
+    @return Printable problems; empty when the robot matches.
+    """
     robot = env_cfg.scene.robot
     saved, current = interface.actuators, robot.actuators
     problems = []
@@ -249,7 +382,15 @@ def _robot_problems(interface: PolicyInterface, env_cfg) -> list[str]:
 
 
 def _wanted_term(saved: Term, term, mdp, command_width: int) -> tuple:
-    """(func, params) that reproduce ``saved``, given the term's current config (None if it has none)."""
+    """
+    @brief (func, params) that reproduce ``saved``, given the term's current config (None if it has none).
+
+    @param saved The saved term.
+    @param term The current config's term of the same name, or None.
+    @param mdp The task's mdp module, where observation functions are looked up.
+    @param command_width Command width the model was trained with.
+    @return (func, params) for the ObservationTermCfg.
+    """
     if saved.name == "velocity_commands" and command_width < _FULL_COMMAND:
         return mdp.commands_head, {"command_name": saved.params["command_name"], "width": command_width}
     func = getattr(mdp, saved.func)
@@ -264,18 +405,17 @@ def _wanted_term(saved: Term, term, mdp, command_width: int) -> tuple:
 def apply(
     interface: PolicyInterface, env_cfg, agent_cfg, *, mdp, obs_term_cls, overridden=()
 ) -> tuple[list[str], list[str]]:
-    """Edit the configs, before the environment is created, so they match the model.
+    """
+    @brief Edit the configs, before the environment is created, so they match the model.
 
-    Args:
-        mdp: The task's ``mdp`` module, where the observation functions are looked up.
-        obs_term_cls: ``ObservationTermCfg``, for terms the current config does not have.
-        overridden: Config paths set on the command line (:func:`override_keys`); those are left alone.
-
-    Returns:
-        (changes made, saved settings not applied because of an override), as printable lines.
-
-    Raises:
-        UnsupportedModel: The model needs something the environment no longer provides. Nothing was modified.
+    @param interface Interface read from the model's params/env.yaml.
+    @param env_cfg Environment config to edit in place.
+    @param agent_cfg Agent config to edit in place (obs_groups).
+    @param mdp The task's ``mdp`` module, where the observation functions are looked up.
+    @param obs_term_cls ``ObservationTermCfg``, for terms the current config does not have.
+    @param overridden Config paths set on the command line (:func:`override_keys`); those are left alone.
+    @return (changes made, saved settings not applied because of an override), as printable lines.
+    @throws UnsupportedModel The model needs something the environment no longer provides. Nothing was modified.
     """
     problems = [*interface.problems, *_robot_problems(interface, env_cfg)]
     if problems:
@@ -284,6 +424,14 @@ def apply(
     kept: list[str] = []
 
     def put(obj, attribute: str, value, path: str) -> None:
+        """
+        @brief Set one config attribute unless it already matches or the user overrode it, and record what happened.
+
+        @param obj Config object to change.
+        @param attribute Attribute name on obj.
+        @param value Value the model was trained with.
+        @param path Dotted config path, for the report and the override check.
+        """
         current = getattr(obj, attribute)
         if _same(current, value):
             return
@@ -342,12 +490,24 @@ def apply(
 
 
 def _uniform(interface: PolicyInterface, attribute: str):
+    """
+    @brief A gain as one number when every actuator group shares it, else the list of values.
+
+    @param interface Interface read from the model's params/env.yaml.
+    @param attribute stiffness or damping.
+    @return A float, or a sorted list of floats.
+    """
     values = interface.gains(attribute)
     return values[0] if len(values) == 1 else values
 
 
 def _profile_values(interface: PolicyInterface) -> dict:
-    """The deploy profile keys a model fixes, with the values it was trained with."""
+    """
+    @brief The deploy profile keys a model fixes, with the values it was trained with.
+
+    @param interface Interface read from the model's params/env.yaml.
+    @return {history_length, kp, kd, joint_vel_filter_hz, action_scale}.
+    """
     return {
         "history_length": interface.policy.history_length or 1,
         "kp": _uniform(interface, "stiffness"),
@@ -358,7 +518,13 @@ def _profile_values(interface: PolicyInterface) -> dict:
 
 
 def deploy_differences(interface: PolicyInterface, profile_path: str) -> list[str]:
-    """Settings where a deploy profile disagrees with what the model was trained with."""
+    """
+    @brief Settings where a deploy profile disagrees with what the model was trained with.
+
+    @param interface Interface read from the model's params/env.yaml.
+    @param profile_path Deploy profile YAML to compare.
+    @return Printable lines, one per disagreeing key; empty when the profile matches.
+    """
     import yaml
 
     with open(profile_path) as f:
@@ -372,7 +538,14 @@ def deploy_differences(interface: PolicyInterface, profile_path: str) -> list[st
 
 
 def with_model_settings(profile: dict, interface: PolicyInterface) -> dict:
-    """A copy of a deploy profile with the model's trained values, for the MuJoCo half of the evaluation."""
+    """
+    @brief A copy of a deploy profile with the model's trained values, for the MuJoCo half of the evaluation.
+
+    @param profile Deploy profile mapping.
+    @param interface Interface read from the model's params/env.yaml.
+    @return New mapping with the model's values replacing the profile's.
+    @throws UnsupportedModel kp or kd differ between actuator groups.
+    """
     values = _profile_values(interface)
     if isinstance(values["kp"], list) or isinstance(values["kd"], list):
         raise UnsupportedModel("the MuJoCo runner needs one kp and kd for all joints; pass --mujoco_config")
@@ -385,7 +558,12 @@ def with_model_settings(profile: dict, interface: PolicyInterface) -> dict:
 
 
 def checkpoint_dims(checkpoint: str) -> tuple[int, int] | None:
-    """(actor, critic) input sizes of an RSL-RL checkpoint, or None for another kind of network."""
+    """
+    @brief (actor, critic) input sizes of an RSL-RL checkpoint, or None for another kind of network.
+
+    @param checkpoint Checkpoint file (`model_<N>.pt`); its run folder holds params/env.yaml.
+    @return (actor, critic) input sizes, or None.
+    """
     import torch
 
     state = torch.load(checkpoint, map_location="cpu", weights_only=True).get("model_state_dict", {})
@@ -395,11 +573,13 @@ def checkpoint_dims(checkpoint: str) -> tuple[int, int] | None:
 
 
 def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | None:
-    """A one-line explanation when the environment's observation sizes do not fit the network, else None.
+    """
+    @brief A one-line explanation when the environment's observation sizes do not fit the network, else None.
 
-    Args:
-        obs_dims: ``observation_manager.group_obs_dim`` of the created environment.
-        obs_groups: The agent config's ``obs_groups``.
+    @param checkpoint Checkpoint file (`model_<N>.pt`); its run folder holds params/env.yaml.
+    @param obs_dims ``observation_manager.group_obs_dim`` of the created environment.
+    @param obs_groups The agent config's ``obs_groups``.
+    @return The explanation, or None when the sizes fit or the network is not an RSL-RL actor-critic.
     """
     expected = checkpoint_dims(checkpoint)
     if expected is None:
@@ -414,20 +594,26 @@ def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | 
 
 
 def exit_with_error(message: str) -> None:
-    """Print and leave with exit code 1. Kit's shutdown turns ``SystemExit`` into exit code 0."""
+    """
+    @brief Print and leave with exit code 1. Kit's shutdown turns ``SystemExit`` into exit code 0.
+
+    @param message Error text, printed after [ERROR].
+    """
     sys.stdout.flush()  # keep the error after what was already printed, also in a log file
     print(f"[ERROR] {message}", file=sys.stderr, flush=True)
     os._exit(1)
 
 
 def configure(checkpoint: str, env_cfg, agent_cfg, hydra_args: list[str], deploy_profile: str | None = None):
-    """Match the configs to ``checkpoint`` and report what happened. Call before ``gym.make``.
+    """
+    @brief Match the configs to ``checkpoint`` and report what happened. Call before ``gym.make``.
 
-    Args:
-        deploy_profile: Path of the profile to compare against; by default the one that points at this model, if any.
-
-    Returns:
-        The model's :class:`PolicyInterface`, or None when nothing is saved beside the checkpoint.
+    @param checkpoint Checkpoint file (`model_<N>.pt`); its run folder holds params/env.yaml.
+    @param env_cfg Environment config to edit in place.
+    @param agent_cfg Agent config to edit in place.
+    @param hydra_args Hydra arguments from the command line; the paths they set are left alone.
+    @param deploy_profile Path of the profile to compare against; by default the one that points at this model, if any.
+    @return The model's :class:`PolicyInterface`, or None when nothing is saved beside the checkpoint.
     """
     from isaaclab.managers import ObservationTermCfg
 

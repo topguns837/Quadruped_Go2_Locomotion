@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Open-loop dynamics test: replay another simulator's recorded policy actions in MuJoCo.
+"""
+@brief Open-loop dynamics test: replay another simulator's recorded policy actions in MuJoCo.
 
-Takes an Isaac trace (`src/play/play.py --trace_out`), applies its raw action sequence to the MuJoCo Go2
+@details Takes an Isaac trace (`src/play/play.py --trace_out`), applies its raw action sequence to the MuJoCo Go2
 from the same default start pose, and writes a MuJoCo trace in the same format. The policy is NOT run, so the
 control inputs are identical in both simulators and any difference in joint velocities, base motion or contact
 is purely physics (actuator model, joint limits and velocity caps, inertias, contact), not policy feedback.
@@ -38,6 +39,9 @@ build_model = s2s.build_model
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: replay an Isaac trace's actions open loop in MuJoCo and write a MuJoCo trace.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--isaac_trace", required=True)
     parser.add_argument("--out", required=True)

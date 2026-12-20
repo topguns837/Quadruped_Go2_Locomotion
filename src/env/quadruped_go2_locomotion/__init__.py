@@ -3,6 +3,13 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+"""
+@brief Isaac Lab extension for Go2 locomotion: registers the training and play Gym tasks.
+
+@details Quadruped-Locomotion-Go2 uses QuadrupedLocomotionEnvCfg and Quadruped-Locomotion-Go2-Play uses
+QuadrupedLocomotionEnvCfg_PLAY; both use the PPORunnerCfg agent config.
+"""
+
 import gymnasium as gym
 
 from . import agents

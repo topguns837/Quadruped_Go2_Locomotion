@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Bare UDP echo probe: separates the NETWORK from the relay stack when a WiFi link stalls.
+"""
+@brief Bare UDP echo probe: separates the NETWORK from the relay stack when a WiFi link stalls.
 
+@details
 Stdlib only and Python 3.8 compatible, so the same file runs on the Jetson and the desktop. No DDS, no relay, no
 robot: it cannot move anything.
 
@@ -32,11 +34,23 @@ _PAD = b"\x00" * 120  # similar in size to a relay command packet
 
 
 def _wall():
+    """
+    @brief Current local time as HH:MM:SS.mmm, for stall messages.
+
+    @return The time text.
+    """
     t = time.time()
     return time.strftime("%H:%M:%S", time.localtime(t)) + ".%03d" % int((t % 1) * 1000)
 
 
 def _pct(v, p):
+    """
+    @brief Nearest-rank percentile of a list.
+
+    @param v Values.
+    @param p Percentile, 0 to 100.
+    @return The percentile, or NaN for an empty list.
+    """
     if not v:
         return float("nan")
     s = sorted(v)
@@ -44,6 +58,14 @@ def _pct(v, p):
 
 
 def _report_gaps(name, times, limits=(50, 100, 150)):
+    """
+    @brief Print gap statistics of a series of arrival times, and list the stalls over 100 ms.
+
+    @param name Label for the printed line.
+    @param times Monotonic arrival times in seconds.
+    @param limits Gap thresholds (ms) whose exceedances are counted.
+    @return The gaps in ms.
+    """
     gaps = [(times[i], 1000.0 * (times[i] - times[i - 1])) for i in range(1, len(times))]
     g = [x[1] for x in gaps]
     print("%s: n=%d  gap ms: p50 %.1f  p99 %.1f  max %.1f  | counts > %s: %s" % (
@@ -57,6 +79,11 @@ def _report_gaps(name, times, limits=(50, 100, 150)):
 
 
 def run_server(args):
+    """
+    @brief Echo every packet back to its sender and report arrival gaps until Ctrl+C.
+
+    @param args Parsed server options (bind, port).
+    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
     sock.bind((args.bind, args.port))
@@ -89,6 +116,12 @@ def run_server(args):
 
 
 def run_client(args):
+    """
+    @brief Send numbered packets at a fixed rate and report round-trip times and echo gaps.
+
+    @param args Parsed client options (host, port, rate, duration, refused_is_reply).
+    @return 0.
+    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(0.2)
     dest = (args.host, args.port)
@@ -99,6 +132,9 @@ def run_client(args):
     stop = threading.Event()
 
     def rx():
+        """
+        @brief Receive thread: record each echo's arrival time and RTT.
+        """
         while not stop.is_set():
             try:
                 data, _ = sock.recvfrom(2048)
@@ -153,6 +189,12 @@ def run_client(args):
 
 
 def main(argv=None):
+    """
+    @brief CLI entry point: run the server or the client.
+
+    @param argv Arguments to parse; None reads sys.argv.
+    @return 0 on success, 2 for a non-positive rate or duration.
+    """
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="mode", required=True)
     s = sub.add_parser("server")

@@ -3,7 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Custom termination terms."""
+"""
+@brief Custom termination terms.
+"""
 
 from __future__ import annotations
 
@@ -21,11 +23,16 @@ if TYPE_CHECKING:
 
 
 def invalid_state(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
-    """Terminate envs whose root or joint state has gone non-finite (NaN/Inf).
+    """
+    @brief Terminate envs whose root or joint state has gone non-finite (NaN/Inf).
 
-    Safety net for physics-solver edge cases upstream of anything else in the MDP (e.g. a contact-solver
+    @details Safety net for physics-solver edge cases upstream of anything else in the MDP (e.g. a contact-solver
     excursion), independent of whatever specific reward/observation bug they might otherwise crash PPO
     through. Logs which field and env triggered it (mdp/diagnostics.py) so a recurrence is pinpointable.
+
+    @param env The environment.
+    @param asset_cfg The robot whose state is checked.
+    @return Boolean tensor (num_envs,), True where any checked value is NaN or Inf.
     """
     asset: Articulation = env.scene[asset_cfg.name]
 

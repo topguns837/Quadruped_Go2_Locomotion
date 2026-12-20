@@ -28,7 +28,9 @@
 # ---------------------------------------------------------------------------
 #
 # Run via: isaaclab -p src/env/tools/compose_go2_with_arm.py
-"""Compose a Go2 + OpenManipulator-X USD asset (reference only, see the note above)."""
+"""
+@brief Compose a Go2 + OpenManipulator-X USD asset (reference only, see the note above).
+"""
 
 import argparse
 
@@ -73,6 +75,10 @@ MOUNT_ORIENT = Gf.Quatd(1.0, Gf.Vec3d(0.0, 0.0, 0.0))  # identity
 
 
 def main():
+    """
+    @brief Build the Go2-with-arm USD stage: reference the Go2, place the arm, fix it to the base with a FixedJoint and
+    filter arm-base collisions.
+    """
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
 
     stage = Usd.Stage.CreateNew(OUTPUT_PATH)

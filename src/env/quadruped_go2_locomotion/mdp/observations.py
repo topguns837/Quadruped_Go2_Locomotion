@@ -1,3 +1,7 @@
+"""
+@brief Custom observation terms: the command slice for older policies and a downsampled depth image.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -10,21 +14,30 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 def commands_head(env: ManagerBasedRLEnv, command_name: str, width: int) -> torch.Tensor:
-    """The first ``width`` values of a command, for policies trained before height became the sixth command.
+    """
+    @brief The first ``width`` values of a command, for policies trained before height became the sixth command.
 
-    Used by play / eval only (src/play/policy_interface.py); the command term itself is unchanged.
+    @details Used by play / eval only (src/play/policy_interface.py); the command term itself is unchanged.
+
+    @param env The environment.
+    @param command_name Command term to read (base_velocity).
+    @param width Number of leading command values to keep (5 for policies without the height command).
+    @return Tensor of shape (num_envs, width).
     """
     return env.command_manager.get_command(command_name)[:, :width]
 
 
 def depth_array(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg) -> torch.Tensor:
-    """Get the depth array from the robot's perspective.
+    """
+    @brief Get the depth array from the robot's perspective.
 
+    @details
     This function can be used to create a curriculum term based on the depth array, for example by computing the
     mean depth or the number of pixels with a depth smaller than a certain threshold.
 
-    Returns:
-        The depth array from the robot's perspective.
+    @param env The environment.
+    @param asset_cfg The camera sensor to read.
+    @return The depth array from the robot's perspective.
     """
     camera = env.scene[asset_cfg.name]
 

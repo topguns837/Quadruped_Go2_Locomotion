@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Network impairment shim for the relay's UDP send paths (test use only).
+"""
+@brief Network impairment shim for the relay's UDP send paths (test use only).
 
-Wraps a `send(bytes)` function and, according to a profile, drops, delays, reorders or stalls packets, so the
+@details Wraps a `send(bytes)` function and, according to a profile, drops, delays, reorders or stalls packets, so the
 receivers see what real WiFi loss, jitter and burst-release would look like. Deterministic (seeded), and every
 decision is returned to the caller for per-packet logging.
 
@@ -51,8 +52,16 @@ SCHEDULES = {
 
 
 def build_schedule(name: str, time_scale: float = 1.0, impair_scale: float = 1.0):
-    """The named schedule with durations multiplied by `time_scale` (to compress a test) and impairment strength
-    multiplied by `impair_scale` (loss/reorder probabilities, delays and stall lengths; probabilities capped at 1)."""
+    """
+    @brief The named schedule with durations multiplied by `time_scale` (to compress a test) and impairment strength
+    multiplied by `impair_scale` (loss/reorder probabilities, delays and stall lengths; probabilities capped at 1).
+
+    @param name Key of SCHEDULES.
+    @param time_scale Factor applied to every phase start and end.
+    @param impair_scale Factor applied to the impairment strengths.
+    @return Schedule from build_schedule: [(start_s, end_s, phase, profile)].
+    @throws ValueError Unknown schedule name.
+    """
     if name not in SCHEDULES:
         raise ValueError(f"unknown impairment schedule '{name}'; known: {sorted(SCHEDULES)}")
     out = []
@@ -71,11 +80,23 @@ def build_schedule(name: str, time_scale: float = 1.0, impair_scale: float = 1.0
 
 
 def schedule_duration(schedule) -> float:
+    """
+    @brief End time of the last phase.
+
+    @param schedule Schedule from build_schedule: [(start_s, end_s, phase, profile)].
+    @return Duration in seconds.
+    """
     return max(end for _, end, _, _ in schedule)
 
 
 def phase_at(schedule, t: float):
-    """(phase_name, profile) active at session time t; the last phase persists past the end."""
+    """
+    @brief (phase_name, profile) active at session time t; the last phase persists past the end.
+
+    @param schedule Schedule from build_schedule: [(start_s, end_s, phase, profile)].
+    @param t Seconds since the session started.
+    @return (phase name, profile).
+    """
     for start, end, phase, prof in schedule:
         if start <= t < end:
             return phase, prof
@@ -91,8 +112,14 @@ PROFILE_LIMITS = {
 
 
 def sanitize_profile(profile) -> dict:
-    """Validate a profile received over the network. Returns a clean dict of floats; raises ValueError on an unknown
-    key, a non-numeric value or a value outside PROFILE_LIMITS."""
+    """
+    @brief Validate a profile received over the network. Returns a clean dict of floats; raises ValueError on an unknown
+    key, a non-numeric value or a value outside PROFILE_LIMITS.
+
+    @param profile Profile mapping as received.
+    @return {key: float}.
+    @throws ValueError Not a mapping, an unknown key, a non-numeric value or a value out of range.
+    """
     if not isinstance(profile, dict):
         raise ValueError("profile must be an object")
     out = {}
@@ -111,7 +138,12 @@ def sanitize_profile(profile) -> dict:
 
 
 def check_allowed(network_interface: str) -> None:
-    """Raise unless impairments are safe: only on the loopback fake-robot setup."""
+    """
+    @brief Raise unless impairments are safe: only on the loopback fake-robot setup.
+
+    @param network_interface Interface the run uses.
+    @throws PermissionError The interface is not lo.
+    """
     if network_interface != "lo":
         raise PermissionError(
             f"network impairments are only allowed on the loopback fake-robot setup (interface 'lo'), "
@@ -120,9 +152,18 @@ def check_allowed(network_interface: str) -> None:
 
 
 class Impairment:
-    """Callable shim: impairment.send(packet) -> (action, extra_delay_ms). Clean profile = direct synchronous send."""
+    """
+    @brief Callable shim: impairment.send(packet) -> (action, extra_delay_ms). Clean profile = direct synchronous send.
+    """
 
     def __init__(self, send_fn, seed: int = 0, clock=time.monotonic):
+        """
+        @brief Start with the clean profile; the release thread starts on the first delayed packet.
+
+        @param send_fn Function that really sends a packet.
+        @param seed RNG seed, so a run's impairments are reproducible.
+        @param clock Monotonic clock; injectable for tests.
+        """
         self._send = send_fn
         self._rng = random.Random(seed)
         self._clock = clock
@@ -137,6 +178,12 @@ class Impairment:
         self.counts = {PASS: 0, DROP: 0, DELAY: 0, REORDER: 0, STALL: 0}
 
     def set_profile(self, phase: str, profile: dict) -> None:
+        """
+        @brief Switch to a new phase and profile; stall timing restarts from now.
+
+        @param phase Phase name, for the logs.
+        @param profile Impairment profile; None or empty is clean.
+        """
         with self._cv:
             self.phase = phase
             self.profile = dict(profile or {})
@@ -145,7 +192,12 @@ class Impairment:
     # ---- decision ---------------------------------------------------------------------------------------
 
     def _decide(self, now: float):
-        """Returns (action, delay_s) for one packet under the current profile."""
+        """
+        @brief Returns (action, delay_s) for one packet under the current profile.
+
+        @param now Current clock time.
+        @return (PASS, DROP, DELAY, REORDER or STALL, delay in seconds).
+        """
         p = self.profile
         if not p:
             return PASS, 0.0
@@ -171,6 +223,12 @@ class Impairment:
     # ---- send -------------------------------------------------------------------------------------------
 
     def send(self, packet: bytes):
+        """
+        @brief Send, drop or queue one packet under the current profile.
+
+        @param packet Packet bytes.
+        @return (action, extra delay in ms).
+        """
         with self._cv:
             now = self._clock()
             action, delay = self._decide(now)
@@ -190,11 +248,17 @@ class Impairment:
         return action, delay * 1000.0
 
     def _ensure_worker(self) -> None:
+        """
+        @brief Start the release thread if it is not running.
+        """
         if self._worker is None:
             self._worker = threading.Thread(target=self._run, name="impair-release", daemon=True)
             self._worker.start()
 
     def _run(self) -> None:
+        """
+        @brief Release thread: send each queued packet when it is due, until closed and drained.
+        """
         while True:
             with self._cv:
                 while not self._heap and not self._closed:
@@ -213,7 +277,9 @@ class Impairment:
                 pass
 
     def close(self) -> None:
-        """Release anything still held (immediately) and stop the worker."""
+        """
+        @brief Release anything still held (immediately) and stop the worker.
+        """
         with self._cv:
             self._closed = True
             self._cv.notify_all()

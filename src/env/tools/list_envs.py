@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """
-Script to print all the available environments in Isaac Lab.
+@brief Script to print all the available environments in Isaac Lab.
 
-The script iterates over all registered environments and stores the details in a table.
+@details The script iterates over all registered environments and stores the details in a table.
 It prints the name of the environment, the entry point and the config file.
 
 All the environments are registered in the `quadruped_go2_locomotion` extension. They start
@@ -39,7 +39,9 @@ import quadruped_go2_locomotion  # noqa: F401
 
 
 def main():
-    """Print all environments registered in `quadruped_go2_locomotion` extension."""
+    """
+    @brief Print all environments registered in `quadruped_go2_locomotion` extension.
+    """
     # print all the available environments
     table = PrettyTable(["S. No.", "Task Name", "Entry Point", "Config"])
     table.title = "Available Environments in Isaac Lab"

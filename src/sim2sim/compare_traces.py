@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Compare per-step traces (.npz) from different simulators (or the robot) running the same policy.
+"""
+@brief Compare per-step traces (.npz) from different simulators (or the robot) running the same policy.
 
-Read-only: no simulator, no policy, only numpy. Each trace is written by `--trace_out` in
+@details Read-only: no simulator, no policy, only numpy. Each trace is written by `--trace_out` in
 `src/sim2sim/sim2sim_mujoco.py` or `src/play/play.py` (same field names; fields a source lacks are skipped).
 
 Prints (1) per observation term mean/std/min/max for every trace and the gap between the first two, and
@@ -40,7 +41,13 @@ ACTION_SCALE = 0.25
 
 
 def obs_terms(obs_dim: int) -> list[tuple[str, int, int]]:
-    """[(term name, start, stop)] for an observation of width `obs_dim`."""
+    """
+    @brief [(term name, start, stop)] for an observation of width `obs_dim`.
+
+    @param obs_dim Single-frame observation width; must be a key of OBS_LAYOUT.
+    @return Term names with their column ranges, in layout order.
+    @throws ValueError obs_dim is not a known layout width.
+    """
     if obs_dim not in OBS_LAYOUT:
         raise ValueError(f"unknown observation width {obs_dim}; known widths are {sorted(OBS_LAYOUT)}")
     cmd_width, has_height, has_lin_vel = OBS_LAYOUT[obs_dim]
@@ -60,6 +67,13 @@ def obs_terms(obs_dim: int) -> list[tuple[str, int, int]]:
 
 
 def term_slice(obs_dim: int, name: str) -> slice | None:
+    """
+    @brief Column slice of one term in a single-frame observation.
+
+    @param obs_dim Single-frame observation width.
+    @param name Term name.
+    @return The slice, or None when the layout has no such term.
+    """
     for n, a, b in obs_terms(obs_dim):
         if n == name:
             return slice(a, b)
@@ -67,12 +81,17 @@ def term_slice(obs_dim: int, name: str) -> slice | None:
 
 
 def newest_frame(obs: np.ndarray) -> np.ndarray:
-    """If the trace stacks a history of frames (stacked width = base * H, e.g. 282 = 47 * 6), return just the
-    NEWEST single frame so the per-term stats stay meaningful. Single-frame traces pass through unchanged.
+    """
+    @brief If the trace stacks a history of frames (stacked width = base * H, e.g. 282 = 47 * 6), return just the NEWEST
+    single frame so the per-term stats stay meaningful. Single-frame traces pass through unchanged.
 
-    Assumes the deploy/Isaac TERM-major layout (deploy_real.OBS_HISTORY_TERM_MAJOR): the stacked vector is
+    @details Assumes the deploy/Isaac TERM-major layout (deploy_real.OBS_HISTORY_TERM_MAJOR): the stacked vector is
     [term0's H samples, term1's H samples, ...], each term's samples newest-LAST. The newest frame is the last
-    `w` columns of each term's H*w block, reassembled in term order."""
+    `w` columns of each term's H*w block, reassembled in term order.
+
+    @param obs Observations per step, shape (T, width).
+    @return Single-frame observations (T, base), or obs unchanged when it is not a recognised stack.
+    """
     width = obs.shape[1]
     if width in OBS_LAYOUT:
         return obs
@@ -92,6 +111,12 @@ def newest_frame(obs: np.ndarray) -> np.ndarray:
 
 
 def load(path: str) -> dict[str, np.ndarray]:
+    """
+    @brief Load every array of a trace .npz, skipping object arrays.
+
+    @param path Trace .npz file.
+    @return {field: array}.
+    """
     out = {}
     with np.load(path, allow_pickle=False) as z:
         for k in z.files:
@@ -103,6 +128,13 @@ def load(path: str) -> dict[str, np.ndarray]:
 
 
 def term_stats(obs: np.ndarray, settle: int) -> dict[str, tuple[float, float, float, float]]:
+    """
+    @brief Mean, std, min and max of each observation term after the settle period.
+
+    @param obs Single-frame observations (T, obs_dim).
+    @param settle Leading steps to skip.
+    @return {term: (mean, std, min, max)}.
+    """
     out = {}
     for name, a, b in obs_terms(obs.shape[1]):
         x = obs[settle:, a:b]
@@ -111,7 +143,13 @@ def term_stats(obs: np.ndarray, settle: int) -> dict[str, tuple[float, float, fl
 
 
 def dominant_freq(x: np.ndarray, dt: float) -> float:
-    """Frequency (Hz) with the most power in the mean action signal, ignoring the DC bin."""
+    """
+    @brief Frequency (Hz) with the most power in the mean action signal, ignoring the DC bin.
+
+    @param x Signal per step, shape (T, channels).
+    @param dt Sample period in seconds.
+    @return Frequency in Hz; 0.0 when the signal is too short.
+    """
     x = x - x.mean(axis=0, keepdims=True)
     spec = (np.abs(np.fft.rfft(x, axis=0)) ** 2).sum(axis=1)
     freqs = np.fft.rfftfreq(x.shape[0], dt)
@@ -119,6 +157,13 @@ def dominant_freq(x: np.ndarray, dt: float) -> float:
 
 
 def metrics(t: dict[str, np.ndarray], settle_s: float) -> dict[str, float]:
+    """
+    @brief Summary metrics of one trace: velocities, joint velocity, action smoothness and torques.
+
+    @param t Trace fields from load.
+    @param settle_s Initial seconds excluded.
+    @return {metric: value}.
+    """
     dt = float(t["dt"]) if "dt" in t else 0.02
     s = int(round(settle_s / dt))
     m: dict[str, float] = {"steps_used": float(len(t["obs"]) - s), "duration_s": (len(t["obs"]) - s) * dt}
@@ -151,6 +196,9 @@ def metrics(t: dict[str, np.ndarray], settle_s: float) -> dict[str, float]:
 
 
 def main() -> None:
+    """
+    @brief CLI entry point: print the per-term and metric comparison of the traces given.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("traces", nargs="+", help="two or more .npz traces; the first is the reference")
     parser.add_argument("--settle_s", type=float, default=2.0, help="initial transient excluded from statistics")

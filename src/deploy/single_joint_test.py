@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Minimal LowCmd command-path test: drive ONE joint gently and check that the robot actually applies torque.
+"""
+@brief Minimal LowCmd command-path test: drive ONE joint gently and check that the robot actually applies torque.
 
-Modeled on Unitree's own safe low-level test (unitree_sdk2_python README: one joint held at kp=10, kd=1).
+@details Modeled on Unitree's own safe low-level test (unitree_sdk2_python README: one joint held at kp=10, kd=1).
 Everything else is left limp with only light damping (kp=0), so a hoisted robot's legs just hang. Each
 nudge (+N deg, back, -N deg, back, relative to where the joint is when the test starts) is applied only
 after a SPACE press, and the script reports the joint's actual motion and the robot's own `tau_est` for it.
@@ -43,9 +44,16 @@ SETTLE_S = 1.0  # how long to let each nudge act before reading position/torque
 
 
 class SingleJointCommand:
-    """Lock-protected command shared between the main thread (writer) and the 500 Hz publish thread."""
+    """
+    @brief Lock-protected command shared between the main thread (writer) and the 500 Hz publish thread.
+    """
 
     def __init__(self, test_idx: int):
+        """
+        @brief Start with zero target and zero gains.
+
+        @param test_idx SDK index of the joint under test.
+        """
         self._lock = threading.Lock()
         self.test_idx = test_idx
         self._q = 0.0
@@ -54,15 +62,36 @@ class SingleJointCommand:
         self._other_kd = 0.0
 
     def set(self, q: float, kp: float, kd: float, other_kd: float) -> None:
+        """
+        @brief Replace the command.
+
+        @param q Target of the tested joint (rad).
+        @param kp Stiffness of the tested joint.
+        @param kd Damping of the tested joint.
+        @param other_kd Damping of every other joint (their kp stays 0).
+        """
         with self._lock:
             self._q, self._kp, self._kd, self._other_kd = q, kp, kd, other_kd
 
     def get(self) -> tuple[float, float, float, float]:
+        """
+        @brief Current command.
+
+        @return (q, kp, kd, other_kd).
+        """
         with self._lock:
             return self._q, self._kp, self._kd, self._other_kd
 
 
 def publish_single(low_cmd, cmd: SingleJointCommand, publisher, crc) -> None:
+    """
+    @brief Publish one LowCmd: the tested joint gets the command, every other joint only damping.
+
+    @param low_cmd LowCmd_ message reused every tick.
+    @param cmd Shared command.
+    @param publisher rt/lowcmd ChannelPublisher.
+    @param crc CRC helper that signs the message.
+    """
     q, kp, kd, other_kd = cmd.get()
     for i in range(12):
         motor = low_cmd.motor_cmd[i]
@@ -75,6 +104,11 @@ def publish_single(low_cmd, cmd: SingleJointCommand, publisher, crc) -> None:
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Single-joint LowCmd command-path test (see module docstring).")
     parser.add_argument("--config", type=str, default="src/deploy/profiles/go2_locomotion.yaml")
     parser.add_argument("--network_interface", type=str, default=None, help="Overrides the config file's value.")
@@ -91,6 +125,11 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Release the robot, then nudge one joint and check that it moves and produces torque.
+
+    @throws ValueError --skip_release off loopback, or an unknown --joint.
+    """
     args = parse_args()
     cfg = dr.load_config(args.config, args.network_interface)
     if args.skip_release and cfg.network_interface != "lo":
@@ -128,6 +167,12 @@ def main():
     thread.Start()
 
     def poll() -> None:
+        """
+        @brief Link-loss and e-stop check run while waiting.
+
+        @throws LinkLost No LowState for too long.
+        @throws EmergencyStop The controller e-stop chord is held.
+        """
         snap = state.snapshot()
         if snap.age_s() > dr.LINK_LOST_AFTER_S:
             raise dr.LinkLost(f"No LowState for {snap.age_s():.1f} s -- stopping, not resuming.")

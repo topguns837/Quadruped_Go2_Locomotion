@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Pure-torch maths for the base-height command (no Isaac Sim imports, so it is unit-testable anywhere).
+"""
+@brief Pure-torch maths for the base-height command (no Isaac Sim imports, so it is unit-testable anywhere).
 
-Height is the sixth command component, ``cmd[:, 5]`` (metres, world-z of the base). It is a *command and reward
+@details Height is the sixth command component, ``cmd[:, 5]`` (metres, world-z of the base). It is a *command and reward
 only*: the policy observes the COMMANDED height (known on the robot, like the velocity command) and is rewarded
 against the simulator's ground-truth ``root_pos_w[:, 2]``. Actual height is never an observation, because the
 real robot cannot measure it -- so this is open-loop on hardware and the policy must infer the achieved height
@@ -40,7 +41,16 @@ def pad_command(values: list[float], nominal_height: float) -> list[float]:
 def sample_target_height(
     num: int, height_range: tuple[float, float] | None, nominal: float, device: str | torch.device
 ) -> torch.Tensor:
-    """(num,) target heights ~ U(low, high), or all ``nominal`` when no range is configured."""
+    """
+    @brief (num,) target heights ~ U(low, high), or all ``nominal`` when no range is configured.
+
+    @param num Number of heights to draw.
+    @param height_range (low, high) in metres, or None for a fixed height.
+    @param nominal Height used when no range is configured (m).
+    @param device Torch device for the result.
+    @return Tensor of shape (num,) in metres.
+    @throws ValueError low is greater than high.
+    """
     if height_range is None:
         return torch.full((num,), float(nominal), device=device)
     low, high = height_range
@@ -55,11 +65,20 @@ def adaptive_height_target(
     lean_sensitivity: float,
     fallback_height: float | None = None,
 ) -> torch.Tensor:
-    """Per-env height the reward should score against: commanded height plus the pitch/lean allowance.
+    """
+    @brief Per-env height the reward should score against: commanded height plus the pitch/lean allowance.
 
+    @details
     ``cmd`` is the command buffer, (N, 6) with height in column 5. A legacy 5-wide buffer (no height command)
     uses ``fallback_height`` instead and raises if none is given, so a missing height command can never silently
     become a target of 0 m.
+
+    @param cmd Command buffer, (N, 6) with height in column 5, or a legacy (N, 5).
+    @param pitch_sensitivity Metres added per radian of commanded pitch.
+    @param lean_sensitivity Metres added per radian of commanded lean.
+    @param fallback_height Fixed target for a 5-wide command; required in that case.
+    @return Target height per env, shape (N,).
+    @throws ValueError The command has no height column and no fallback_height was given.
     """
     if cmd.shape[1] > HEIGHT_COLUMN:
         base = cmd[:, HEIGHT_COLUMN]

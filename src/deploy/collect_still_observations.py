@@ -3,13 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Records real sensor data from a STILL (standing, nothing hoisted, nothing moved by hand) robot to a
-local .npz file, with zero commands ever sent -- read-only, structurally incapable of commanding the
-robot. Same safety pattern as src/deploy/preflight_check.py: this file deliberately does NOT import
-ChannelPublisher, LowCmd_, or anything else that could send data to the robot, so it's safe to run
-against a powered, standing robot before ever touching release_motion_control() or LowCmd publishing.
+"""
+@brief Records real sensor data from a STILL (standing, nothing hoisted, nothing moved by hand) robot to a local .npz
+file, with zero commands ever sent -- read-only, structurally incapable of commanding the robot. Same safety pattern as
+src/deploy/preflight_check.py: this file deliberately does NOT import ChannelPublisher, LowCmd_, or anything else that
+could send data to the robot, so it's safe to run against a powered, standing robot before ever touching
+release_motion_control() or LowCmd publishing.
 
-Purpose: get a short recording of real, steady-state sensor data (joint positions/velocities, IMU
+@details Purpose: get a short recording of real, steady-state sensor data (joint positions/velocities, IMU
 orientation/gyro, sportmode velocity) with no robot motion and no policy running, so it can be fed
 through the exported policy completely offline afterward (see replay_policy_offline.py) to sanity-check
 that the policy's raw action outputs are quiet/small for a steady-state input -- before ever trusting it
@@ -46,6 +47,11 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_, SportModeState_
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(
         description="Record real sensor data from a still, standing robot (no commands ever sent)."
     )
@@ -70,6 +76,9 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Subscribe to the robot state and record the still robot's sensor data to an .npz file.
+    """
     args = parse_args()
     cfg = dr.load_config(args.config, args.network_interface)
 
@@ -86,9 +95,19 @@ def main():
     ChannelFactoryInitialize(0, cfg.network_interface)
 
     def _on_low_state(msg: LowState_):
+        """
+        @brief rt/lowstate callback.
+
+        @param msg LowState_ message.
+        """
         state.update_from_low_state(msg)
 
     def _on_sportmode_state(msg: SportModeState_):
+        """
+        @brief rt/sportmodestate callback.
+
+        @param msg SportModeState_ message.
+        """
         state.update_from_sportmode_state(msg)
 
     low_state_sub = ChannelSubscriber("rt/lowstate", LowState_)

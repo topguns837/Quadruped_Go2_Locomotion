@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Declarative, phased training profiles for the Go2 locomotion task.
+"""
+@brief Declarative, phased training profiles for the Go2 locomotion task.
 
+@details
 A training profile is a YAML file (``src/training/profiles/<name>.yaml``) describing an ordered list of training
 *phases*. The top-level ``num_phases`` declares how many (1 = a single-phase run) and the ``phases:`` list defines each
 one; the two must agree. Each phase runs for a number of iterations, optionally in batches, with its own set of config overrides
@@ -90,11 +92,20 @@ _GAIN_FIELDS = ("stiffness", "damping")
 
 
 class ProfileError(ValueError):
-    """A training profile is malformed or targets an out-of-scope field."""
+    """
+    @brief A training profile is malformed or targets an out-of-scope field.
+    """
 
 
 @dataclass
 class Phase:
+    """
+    @brief One training phase: how many iterations it runs, how it is batched and its overrides.
+
+    @details batch_iterations is set only when batched is true. num_envs and seed are None to inherit from the
+    profile. overrides is a nested or pre-dotted Hydra override map applied on top of the profile's.
+    """
+
     name: str
     iterations: int
     batched: bool = False
@@ -106,6 +117,10 @@ class Phase:
 
 @dataclass
 class TrainingProfile:
+    """
+    @brief A whole training recipe: experiment and run folder, launch options and the ordered phases.
+    """
+
     experiment_name: str
     run_dir: str
     phases: list[Phase]
@@ -132,7 +147,14 @@ class TrainingProfile:
 # ----------------------------------------------------------------------------------------------------------------
 
 def load_profile(path: str) -> TrainingProfile:
-    """Parse and validate a training-profile YAML file."""
+    """
+    @brief Parse and validate a training-profile YAML file.
+
+    @param path Profile YAML file.
+    @return The validated TrainingProfile.
+    @throws ProfileError Unknown keys, missing required fields, num_phases not matching the phases list, a bad field
+    value, or an override outside env/agent or on a baked-in constant.
+    """
     with open(path) as f:
         raw = yaml.safe_load(f)
     if not isinstance(raw, dict):
@@ -194,6 +216,16 @@ def load_profile(path: str) -> TrainingProfile:
 
 
 def _parse_phase(path: str, idx: int, rp: Any, seen_names: set[str]) -> Phase:
+    """
+    @brief Validate one entry of the phases list and build its Phase.
+
+    @param path Profile file path, used in error messages.
+    @param idx 0-based position of the phase in the list.
+    @param rp Raw phase mapping from the YAML.
+    @param seen_names Names of earlier phases; this phase's name is added. Duplicates are rejected.
+    @return The parsed Phase.
+    @throws ProfileError The entry is malformed (see the message).
+    """
     if not isinstance(rp, dict):
         raise ProfileError(f"{path}: phase #{idx} must be a mapping")
     unknown = set(rp) - _PHASE_KEYS
@@ -233,6 +265,14 @@ def _parse_phase(path: str, idx: int, rp: Any, seen_names: set[str]) -> Phase:
 
 
 def _check_override_path(path: str, src: str, dotted: str) -> None:
+    """
+    @brief Reject an override that Hydra cannot reach or that targets a baked-in constant.
+
+    @param path Profile file path, used in error messages.
+    @param src Phase name, or `<global>` for the profile-level overrides; used in error messages.
+    @param dotted Dotted override key, e.g. env.rewards.stand_still.weight.
+    @throws ProfileError The head is not env/agent, or a segment is in _BAKED_IN_SEGMENTS.
+    """
     segments = dotted.split(".")
     head = segments[0]
     if head not in _ALLOWED_HEADS:
@@ -290,7 +330,15 @@ def _check_architecture(path: str, name: str, effective: dict[str, Any]) -> None
 # ----------------------------------------------------------------------------------------------------------------
 
 def _flatten_map(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Nested/pre-dotted override dict -> {dotted_key: raw_value}. Pre-dotted keys pass through unchanged."""
+    """
+    @brief Flatten a nested or pre-dotted override map into dotted keys.
+
+    @details Pre-dotted keys pass through unchanged.
+
+    @param d Override map (may be None or empty).
+    @param prefix Key prefix used while recursing.
+    @return {dotted_key: raw_value}.
+    """
     out: dict[str, Any] = {}
     for k, v in (d or {}).items():
         key = f"{prefix}{k}"
@@ -302,6 +350,15 @@ def _flatten_map(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
 
 
 def _format_value(v: Any) -> str:
+    """
+    @brief Render one override value as Hydra command-line text.
+
+    @details Booleans become True/False, None becomes null, lists become [a,b,...].
+
+    @param v Value from the YAML.
+    @return The value as Hydra text.
+    @throws ProfileError The value is of an unsupported type (e.g. a nested mapping inside a list).
+    """
     if isinstance(v, bool):  # before int: bool is an int subclass
         return "True" if v else "False"  # matches the repo's documented usage (env...debug_vis=False)
     if v is None:
@@ -314,7 +371,12 @@ def _format_value(v: Any) -> str:
 
 
 def flatten_overrides(d: dict[str, Any]) -> list[str]:
-    """Nested/pre-dotted override dict -> sorted list of Hydra 'key=value' strings."""
+    """
+    @brief Nested/pre-dotted override dict -> sorted list of Hydra 'key=value' strings.
+
+    @param d Override map, nested or pre-dotted.
+    @return Sorted Hydra key=value strings.
+    """
     flat = _flatten_map(d)
     return sorted(f"{k}={_format_value(v)}" for k, v in flat.items())
 
@@ -349,7 +411,12 @@ def arch_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
 
 
 def phase_boundaries(profile: TrainingProfile) -> list[tuple[int, int]]:
-    """Cumulative (start, end) iteration counts per phase: phase k resumes at the previous end."""
+    """
+    @brief Cumulative (start, end) iteration counts per phase: phase k resumes at the previous end.
+
+    @param profile Loaded training profile.
+    @return [(start, end)] cumulative iteration counts, one per phase.
+    """
     out: list[tuple[int, int]] = []
     start = 0
     for p in profile.phases:
@@ -372,11 +439,25 @@ def build_batched_command(
     cli_rendering_mode: str | None = None,
     cli_livestream: int | None = None,
 ) -> list[str]:
-    """Assemble the train_batched.sh argv for one phase.
+    """
+    @brief Assemble the train_batched.sh argv for one phase.
 
-    CLI values (cli_*) beat per-phase beat global-profile. Trailing Hydra overrides from cli_overrides are
+    @details CLI values (cli_*) beat per-phase beat global-profile. Trailing Hydra overrides from cli_overrides are
     appended LAST so Hydra's last-wins makes an explicit CLI override win over the phase's own value. ``cli_headless``
     is None to let the profile's ``headless`` decide (default headless), False to force the GUI.
+
+    @param profile Loaded training profile.
+    @param phase_idx 0-based index of the phase to run.
+    @param cli_overrides Hydra key=value overrides from the command line, appended last; None for none.
+    @param cli_num_envs --num_envs from the command line; None to use the phase or profile value.
+    @param cli_seed --seed from the command line; None to use the phase or profile value.
+    @param cli_dashboard Force the live dashboard on or off; None to use the profile value.
+    @param cli_viewer Force the feh viewer on or off; None to use the profile value.
+    @param cli_dashboard_output Dashboard PNG path; None to use the profile value.
+    @param cli_headless None to let the profile decide, False to force the GUI.
+    @param cli_rendering_mode Isaac Sim rendering mode; None to use the profile value.
+    @param cli_livestream Isaac Sim livestream mode (1 or 2); None to use the profile value.
+    @return argv list for subprocess.run, starting with bash src/training/train_batched.sh.
     """
     phase = profile.phases[phase_idx]
     _, end = phase_boundaries(profile)[phase_idx]
@@ -431,10 +512,25 @@ def build_batched_command(
 # ----------------------------------------------------------------------------------------------------------------
 
 def _is_int(v: Any) -> bool:
+    """
+    @brief True for a real int; bool is rejected even though it subclasses int.
+
+    @param v Value to test.
+    @return Whether v is an int and not a bool.
+    """
     return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _opt_int(path: str, field_name: str, v: Any) -> int | None:
+    """
+    @brief Validate an optional integer field.
+
+    @param path Profile file path, used in error messages.
+    @param field_name Field name, used in error messages.
+    @param v Raw value read from the YAML; None when the key is absent.
+    @return The integer, or None when absent.
+    @throws ProfileError v is present but not an integer.
+    """
     if v is None:
         return None
     if not _is_int(v):
@@ -443,6 +539,18 @@ def _opt_int(path: str, field_name: str, v: Any) -> int | None:
 
 
 def _opt_bool(path: str, field_name: str, v: Any, default: bool) -> bool:
+    """
+    @brief Validate an optional YAML boolean field.
+
+    @details Only YAML true/false is accepted; strings such as 'yes' are treated as mistakes.
+
+    @param path Profile file path, used in error messages.
+    @param field_name Field name, used in error messages.
+    @param v Raw value read from the YAML; None when the key is absent.
+    @param default Value used when the key is absent.
+    @return The boolean, or default when absent.
+    @throws ProfileError v is present but not a boolean.
+    """
     if v is None:
         return default
     if not isinstance(v, bool):  # YAML true/false only: '1', 'yes_please' and quoted strings are mistakes
@@ -451,6 +559,15 @@ def _opt_bool(path: str, field_name: str, v: Any, default: bool) -> bool:
 
 
 def _opt_positive_int(path: str, field_name: str, v: Any) -> int | None:
+    """
+    @brief Validate an optional integer field that must be at least 1.
+
+    @param path Profile file path, used in error messages.
+    @param field_name Field name, used in error messages.
+    @param v Raw value read from the YAML; None when the key is absent.
+    @return The integer, or None when absent.
+    @throws ProfileError v is present but not a positive integer.
+    """
     if v is None:
         return None
     if not _is_int(v) or v < 1:
@@ -459,6 +576,16 @@ def _opt_positive_int(path: str, field_name: str, v: Any) -> int | None:
 
 
 def _opt_choice(path: str, field_name: str, v: Any, choices: tuple) -> Any:
+    """
+    @brief Validate an optional field against a fixed set of choices.
+
+    @param path Profile file path, used in error messages.
+    @param field_name Field name, used in error messages.
+    @param v Raw value read from the YAML; None when the key is absent.
+    @param choices Allowed values.
+    @return The value, or None when absent.
+    @throws ProfileError v is present but not one of choices (booleans never match).
+    """
     if v is None:
         return None
     if v not in choices or isinstance(v, bool):
@@ -467,6 +594,16 @@ def _opt_choice(path: str, field_name: str, v: Any, choices: tuple) -> Any:
 
 
 def _opt_str(path: str, field_name: str, v: Any, default: str) -> str:
+    """
+    @brief Validate an optional non-empty string field.
+
+    @param path Profile file path, used in error messages.
+    @param field_name Field name, used in error messages.
+    @param v Raw value read from the YAML; None when the key is absent.
+    @param default Value used when the key is absent.
+    @return The string, or default when absent.
+    @throws ProfileError v is present but not a non-empty string.
+    """
     if v is None:
         return default
     if not isinstance(v, str) or not v:
@@ -475,6 +612,12 @@ def _opt_str(path: str, field_name: str, v: Any, default: str) -> str:
 
 
 def _first_not_none(*vals: Any) -> Any:
+    """
+    @brief The first argument that is not None (CLI over phase over profile precedence).
+
+    @param vals Candidates in priority order.
+    @return The first non-None value, or None when all are None.
+    """
     for v in vals:
         if v is not None:
             return v
@@ -482,7 +625,12 @@ def _first_not_none(*vals: Any) -> Any:
 
 
 def resolve_profile_path(profile: str) -> str:
-    """A path ending in .yaml is used as-is; otherwise look up src/training/profiles/<name>.yaml at the repo root."""
+    """
+    @brief A path ending in .yaml is used as-is; otherwise look up `src/training/profiles/<name>.yaml` at the repo root.
+
+    @param profile Profile name (obs_stacking_with_height) or a .yaml/.yml path.
+    @return Path of the profile file (not checked for existence).
+    """
     if profile.endswith((".yaml", ".yml")):
         return profile
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "profiles", f"{profile}.yaml")
@@ -493,7 +641,12 @@ def resolve_profile_path(profile: str) -> str:
 # ----------------------------------------------------------------------------------------------------------------
 
 def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse the orchestrator's CLI. Unset live-graph flags are None so the profile decides (CLI > profile)."""
+    """
+    @brief Parse the orchestrator's CLI. Unset live-graph flags are None so the profile decides (CLI > profile).
+
+    @param argv Arguments to parse; None reads sys.argv.
+    @return Parsed namespace; its _parser attribute holds the parser for later error reporting.
+    """
     parser = argparse.ArgumentParser(
         description="Run a phased training profile by chaining src/training/train_batched.sh invocations.",
     )
@@ -541,6 +694,15 @@ def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    @brief CLI entry point: run the selected phases of a profile one after another.
+
+    @details Each phase is a train_batched.sh run that resumes from the previous phase's final checkpoint in
+    the same run folder. With --dry_run the commands are only printed.
+
+    @param argv Arguments to parse; None reads sys.argv.
+    @return 0 on success, otherwise the exit code of the first phase that failed.
+    """
     args = parse_cli(argv)
     parser = args._parser
     profile = load_profile(resolve_profile_path(args.profile))

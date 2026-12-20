@@ -3,13 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""One-off helper: prints the real Isaac Lab articulation joint order for the Go2+arm asset, so
-src/deploy/profiles/go2_locomotion.yaml's `isaac_joint_order` can be filled in with ground truth instead of a
-guess. No robot needed -- this only needs the sim (Isaac Lab's own articulation loading), same GPU-safety
-rules as any other sim launch in this repo apply (check `nvidia-smi` first, don't run this while a
-training/play session is already using the GPU).
+"""
+@brief One-off helper: prints the real Isaac Lab articulation joint order for the Go2+arm asset, so
+src/deploy/profiles/go2_locomotion.yaml's `isaac_joint_order` can be filled in with ground truth instead of a guess. No
+robot needed -- this only needs the sim (Isaac Lab's own articulation loading), same GPU-safety rules as any other sim
+launch in this repo apply (check `nvidia-smi` first, don't run this while a training/play session is already using the
+GPU).
 
-Usage:
+@details Usage:
     isaaclab -p src/deploy/dump_joint_order.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 --headless
 """
 
@@ -42,9 +43,14 @@ import quadruped_go2_locomotion  # noqa: F401
 
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg, agent_cfg):
-    """`agent_cfg` is required by hydra_task_config's calling convention (matches src/play/play.py)
-    but unused here -- this script only needs env_cfg to construct the environment and read its
-    articulation's joint order, no RL runner involved."""
+    """
+    @brief `agent_cfg` is required by hydra_task_config's calling convention (matches src/play/play.py) but unused here
+    -- this script only needs env_cfg to construct the environment and read its articulation's joint order, no RL runner
+    involved.
+
+    @param env_cfg Environment config, resolved by Hydra from the task registry and the CLI overrides.
+    @param agent_cfg RSL-RL runner config (unused).
+    """
     del agent_cfg
     env_cfg.scene.num_envs = args_cli.num_envs
     env = gym.make(args_cli.task, cfg=env_cfg)

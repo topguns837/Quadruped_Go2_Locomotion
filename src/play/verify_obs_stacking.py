@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Verify the observation-stacking layout the deploy/sim2sim mirror must reproduce.
+"""
+@brief Verify the observation-stacking layout the deploy/sim2sim mirror must reproduce.
 
-Why: training stacks the last HISTORY_LENGTH frames via Isaac Lab's group ``history_length``. The exact flat
+@details Why: training stacks the last HISTORY_LENGTH frames via Isaac Lab's group ``history_length``. The exact flat
 layout (TERM-major vs FRAME-major, and newest sample FIRST vs LAST) is an internal Isaac Lab detail. deploy_real.py
 reproduces it with ObsHistory under two flags (OBS_HISTORY_TERM_MAJOR, OBS_HISTORY_NEWEST_LAST). If those flags are
 wrong, the policy sees scrambled history on hardware. This script runs the REAL env and auto-discovers the true
@@ -20,8 +21,7 @@ Then, offline, it rebuilds the stacked vector from the single frames under all f
 one matches the env. The winning combo is what deploy_real's two flags must equal.
 
 Run (inside the container, from the repo root):
-    ../IsaacLab/isaaclab.sh -p src/play/verify_obs_stacking.py --task Quadruped-Locomotion-Go2-Play \
-        --num_envs 1 --history_length 6 --steps 20 --headless
+    ../IsaacLab/isaaclab.sh -p src/play/verify_obs_stacking.py --task Quadruped-Locomotion-Go2-Play         --num_envs 1 --history_length 6 --steps 20 --headless
 
 It also checks deploy_real.ObsHistory directly (same frames in -> does it reproduce the env vector) and prints a
 clear PASS/FAIL plus the flag values to use.
@@ -73,7 +73,12 @@ import deploy_real  # noqa: E402
 
 
 def rollout(history_length: int) -> np.ndarray:
-    """Zero-action rollout of the Play env with the given group history_length; returns (steps, obs_dim) for env 0."""
+    """
+    @brief Zero-action rollout of the Play env with the given group history_length; returns (steps, obs_dim) for env 0.
+
+    @param history_length History length set on the policy observation group.
+    @return Array (steps, obs_dim) of env 0's policy observations.
+    """
     env_cfg = parse_env_cfg(
         args_cli.task, device=args_cli.device, num_envs=args_cli.num_envs, use_fabric=not args_cli.disable_fabric
     )
@@ -95,8 +100,17 @@ def rollout(history_length: int) -> np.ndarray:
 
 
 def build_stack(frames: np.ndarray, H: int, widths: list[int], term_major: bool, newest_last: bool) -> np.ndarray:
-    """Rebuild the stacked vector at each step from single frames, under one layout combo. Startup pads by
-    repeating the first frame (Isaac Lab fills a reset CircularBuffer with the current obs)."""
+    """
+    @brief Rebuild the stacked vector at each step from single frames, under one layout combo. Startup pads by repeating
+    the first frame (Isaac Lab fills a reset CircularBuffer with the current obs).
+
+    @param frames Single-frame observations, shape (steps, frame_dim).
+    @param H History length.
+    @param widths Width of each observation term in one frame, in order.
+    @param term_major True: each term's H samples are contiguous; False: whole frames are concatenated.
+    @param newest_last True: oldest sample first; False: newest first.
+    @return Array (steps, frame_dim * H) of rebuilt stacked observations.
+    """
     T, base = frames.shape
     out = np.empty((T, base * H), dtype=frames.dtype)
     for t in range(T):
@@ -114,7 +128,14 @@ def build_stack(frames: np.ndarray, H: int, widths: list[int], term_major: bool,
 
 
 def run_pass_in_new_process(history_length: int, out_path: str) -> np.ndarray:
-    """One rollout in a fresh Isaac Sim process (see the module docstring for why); returns its (steps, obs_dim)."""
+    """
+    @brief One rollout in a fresh Isaac Sim process (see the module docstring for why); returns its (steps, obs_dim).
+
+    @param history_length History length for that rollout.
+    @param out_path .npy file the worker process writes its frames to.
+    @return Array (steps, obs_dim) loaded from out_path.
+    @throws SystemExit The worker failed or wrote nothing.
+    """
     cmd = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + [
         "--worker_history", str(history_length), "--worker_out", out_path]
     result = subprocess.run(cmd)
@@ -125,6 +146,9 @@ def run_pass_in_new_process(history_length: int, out_path: str) -> np.ndarray:
 
 
 def main() -> None:
+    """
+    @brief Run a single-frame and a stacked rollout, then report which layout flags reproduce the stacked one.
+    """
     H = args_cli.history_length
     assert args_cli.steps > H, "need more steps than H"
     with tempfile.TemporaryDirectory() as tmp:

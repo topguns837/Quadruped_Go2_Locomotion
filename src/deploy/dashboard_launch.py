@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Start the live-graph dashboard (src/common/live_dashboard.py + a feh viewer) from inside a deploy run.
+"""
+@brief Start the live-graph dashboard (src/common/live_dashboard.py + a feh viewer) from inside a deploy run.
 
+@details
 This replaces the separate tmux dashboard / viewer panes: with `--live_dashboard` (or `live_dashboard: true` in a
 deploy profile) deploy_real.py spawns both itself, pointed at the run's own --live_plot log folder, and tears them
 down at exit. Same subprocess + atexit pattern as launch_slider() and preflight_check.launch_live_dashboard().
@@ -29,12 +31,26 @@ EXCLUDE_PANELS = "Mean reward,Mean episode length,Velocity tracking error"
 
 
 def _dashboard_script() -> str:
+    """
+    @brief Path of src/common/live_dashboard.py.
+
+    @return Absolute path.
+    """
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common", "live_dashboard.py")
 
 
 def dashboard_argv(python: str, script: str, logdir: str, output_png: str, interval: float = 0.5) -> list[str]:
-    """Command line for the PNG-writing dashboard. --max-points 500 / --y-range-multiplier 2.0 are the same as the
-    hardware tmux pane used: deploy logs per control tick, so the default 100-point window is only ~2 s."""
+    """
+    @brief Command line for the PNG-writing dashboard. --max-points 500 / --y-range-multiplier 2.0 are the same as the
+    hardware tmux pane used: deploy logs per control tick, so the default 100-point window is only ~2 s.
+
+    @param python Interpreter that runs the dashboard.
+    @param script Path of live_dashboard.py.
+    @param logdir TensorBoard folder the dashboard reads.
+    @param output_png PNG the dashboard writes.
+    @param interval Seconds between redraws.
+    @return argv list.
+    """
     return [
         python, script,
         "--logdir", logdir,
@@ -47,14 +63,31 @@ def dashboard_argv(python: str, script: str, logdir: str, output_png: str, inter
 
 
 def viewer_argv(output_png: str, interval: float = 0.5) -> list[str]:
+    """
+    @brief Command line for feh showing the dashboard PNG and reloading it.
+
+    @param output_png PNG to show.
+    @param interval Seconds between reloads.
+    @return argv list.
+    """
     return ["feh", "--scale-down", "--reload", str(interval), output_png]
 
 
 def _open_viewer_when_ready(
     dashboard_proc, output_png: str, interval: float, startup_timeout: float, *, popen, register, sleep
 ) -> None:
-    """Wait for the dashboard's first frame, then open feh. `feh --reload` does NOT wait for a missing file (it
-    exits immediately), so launching it back-to-back with the generator never works -- poll for the PNG first."""
+    """
+    @brief Wait for the dashboard's first frame, then open feh. `feh --reload` does NOT wait for a missing file (it
+    exits immediately), so launching it back-to-back with the generator never works -- poll for the PNG first.
+
+    @param dashboard_proc The dashboard process; the wait stops if it exits.
+    @param output_png PNG to wait for and show.
+    @param interval feh reload interval in seconds.
+    @param startup_timeout Seconds to wait for the first frame.
+    @param popen Process launcher. Injected for tests; the default is the real one.
+    @param register Exit-hook registrar used to terminate feh. Injected for tests; the default is the real one.
+    @param sleep Sleep function. Injected for tests; the default is the real one.
+    """
     waited, step = 0.0, 0.2
     while not os.path.exists(output_png):
         if dashboard_proc.poll() is not None:
@@ -86,10 +119,26 @@ def start(
     sleep=time.sleep,
     spawn_thread: bool = True,
 ):
-    """Spawn the dashboard (and, if `viewer`, feh once the first frame exists). Returns the dashboard process.
+    """
+    @brief Spawn the dashboard (and, if `viewer`, feh once the first frame exists). Returns the dashboard process.
 
-    The viewer wait runs on a daemon thread by default so a slow matplotlib import never delays the deploy
+    @details The viewer wait runs on a daemon thread by default so a slow matplotlib import never delays the deploy
     startup / pre-release checklist. Never raises for a missing display or feh: the run matters more than the graphs.
+
+    @param logdir TensorBoard folder the dashboard reads.
+    @param output_png PNG the dashboard writes; a stale one is removed first.
+    @param viewer Open feh on the PNG.
+    @param interval Seconds between redraws and reloads.
+    @param startup_timeout Seconds to wait for the first frame before giving up on the viewer.
+    @param python Interpreter for the dashboard; None uses sys.executable.
+    @param popen Process launcher. Injected for tests; the default is the real one.
+    @param which Executable lookup used to find feh. Injected for tests; the default is the real one.
+    @param environ Environment checked for DISPLAY; None uses os.environ.
+    @param register Exit-hook registrar used to terminate the processes. Injected for tests; the default is the real
+    one.
+    @param sleep Sleep function. Injected for tests; the default is the real one.
+    @param spawn_thread Wait for the first frame on a daemon thread (False waits inline, for tests).
+    @return The dashboard process.
     """
     environ = os.environ if environ is None else environ
     try:  # a PNG left by an earlier run would be shown immediately as a stale frame

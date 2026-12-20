@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Repo health-check runner. Meant to run INSIDE the testing container, started by ``./healthcheck.sh``.
+"""
+@brief Repo health-check runner. Meant to run INSIDE the testing container, started by ``./healthcheck.sh``.
 
+@details
 Reads ``src/healthcheck/cases.yaml``, runs every case as a subprocess (own process group, hard timeout), applies the
 case's expectations (exit code, log patterns, artifacts, Python checks from ``asserts.py``), collects coverage from
 every Python process, and writes ``report.md`` + ``junit.xml`` + ``htmlcov/`` into ``logs/healthcheck/<run id>/``.
@@ -46,6 +48,14 @@ OUTPUT_GLOBS = ["logs/rsl_rl/healthcheck_*", "logs/hydra/healthcheck_*", "logs/b
 
 @dataclass
 class Case:
+    """
+    @brief One health-check case from cases.yaml: the command, its dependencies and what must hold afterwards.
+
+    @details rc is the expected exit code (an int, or nonzero). contains / not_contains are log regexes,
+    artifacts are globs that must exist, checks are calls into asserts.py, and a non-empty known marks
+    a known issue whose failure is reported as KNOWN instead of FAIL.
+    """
+
     id: str
     group: str
     cmd: str
@@ -64,6 +74,10 @@ class Case:
 
 @dataclass
 class Result:
+    """
+    @brief Outcome of one case: PASS, FAIL, KNOWN or SKIP, with duration, reasons and log path.
+    """
+
     case: Case
     status: str = "PENDING"  # PASS FAIL KNOWN SKIP
     seconds: float = 0.0
@@ -72,7 +86,12 @@ class Result:
 
 
 def expand_cases(raw: list[dict]) -> list[Case]:
-    """Turn the YAML list into Cases, expanding ``matrix:`` entries (cartesian product, ``{key}`` substitution)."""
+    """
+    @brief Turn the YAML list into Cases, expanding ``matrix:`` entries (cartesian product, ``{key}`` substitution).
+
+    @param raw The cases list from cases.yaml.
+    @return The Cases, matrices expanded.
+    """
     cases: list[Case] = []
     for entry in raw:
         entry = dict(entry)
@@ -110,7 +129,13 @@ def expand_cases(raw: list[dict]) -> list[Case]:
 
 
 def _subst(v, combo: dict):
-    """Substitute ``{key}`` for matrix keys only, leaving every other brace (shell, {run}, {py}) untouched."""
+    """
+    @brief Substitute ``{key}`` for matrix keys only, leaving every other brace (shell, {run}, {py}) untouched.
+
+    @param v Value from a case entry (str, list, dict or other).
+    @param combo {matrix key: value}.
+    @return The value with substitutions, same shape.
+    """
     if isinstance(v, str):
         for k, val in combo.items():
             v = v.replace("{" + k + "}", str(val))
@@ -123,7 +148,13 @@ def _subst(v, combo: dict):
 
 
 def select(cases: list[Case], only: str | None) -> list[Case]:
-    """Filter by comma-separated group names or case ids (or id prefixes); pulls in every ``needs`` dependency."""
+    """
+    @brief Filter by comma-separated group names or case ids (or id prefixes); pulls in every ``needs`` dependency.
+
+    @param cases All cases.
+    @param only The --only text; None or empty keeps every case.
+    @return Selected cases in their original order.
+    """
     if not only:
         return cases
     wanted = {w.strip() for w in only.split(",") if w.strip()}
@@ -131,6 +162,11 @@ def select(cases: list[Case], only: str | None) -> list[Case]:
     keep: set[str] = set()
 
     def add(cid: str) -> None:
+        """
+        @brief Keep a case and, recursively, the cases it needs.
+
+        @param cid Case id.
+        """
         if cid in keep:
             return
         keep.add(cid)
@@ -147,6 +183,11 @@ def select(cases: list[Case], only: str | None) -> list[Case]:
 # GPU guard
 # ---------------------------------------------------------------------------------------------------------------
 def gpu_free_gb() -> float | None:
+    """
+    @brief Free VRAM on the first GPU, from nvidia-smi.
+
+    @return Free memory in GB, or None when nvidia-smi fails.
+    """
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
@@ -159,7 +200,13 @@ def gpu_free_gb() -> float | None:
 
 
 def wait_for_gpu(min_free_gb: float, wait_min: float) -> bool:
-    """True once at least ``min_free_gb`` of VRAM is free (another job, e.g. real training, may be using the card)."""
+    """
+    @brief True once at least ``min_free_gb`` of VRAM is free (another job, e.g. real training, may be using the card).
+
+    @param min_free_gb Free VRAM required (GB).
+    @param wait_min Minutes to wait before giving up.
+    @return True when enough VRAM is free (or it cannot be checked), False after waiting wait_min.
+    """
     deadline = time.monotonic() + wait_min * 60
     while True:
         free = gpu_free_gb()
@@ -225,8 +272,15 @@ if _c is not None:
 
 
 def setup_coverage(py: str, run_dir: Path, omit: list[str]) -> dict:
-    """Write a coveragerc and a ``.pth`` hook so EVERY python process (train.py under Kit, bash-launched chains,
-    pytest) measures itself. The hook lives in this container's site-packages, which is thrown away with it."""
+    """
+    @brief Write a coveragerc and a ``.pth`` hook so EVERY python process (train.py under Kit, bash-launched chains,
+    pytest) measures itself. The hook lives in this container's site-packages, which is thrown away with it.
+
+    @param py Python launcher for the cases (Isaac Sim's python.sh in the container).
+    @param run_dir This run's folder under logs/healthcheck.
+    @param omit Glob patterns (repo-relative) excluded from coverage.
+    @return Environment variables that switch coverage on in the case processes.
+    """
     data = run_dir / ".coverage"
     rc = run_dir / "coveragerc"
     omit_lines = "\n".join(f"    {REPO}/{o}" for o in omit)
@@ -239,7 +293,15 @@ def setup_coverage(py: str, run_dir: Path, omit: list[str]) -> dict:
 
 
 def report_coverage(py: str, run_dir: Path, rcfile: Path, omit: list[str] | None = None) -> dict:
-    """Combine the per-process data files; return {'total': pct, 'files': {path: (pct, missing)}} and write htmlcov."""
+    """
+    @brief Combine the per-process data files; return {'total': pct, 'files': {path: (pct, missing)}} and write htmlcov.
+
+    @param py Python launcher for the cases (Isaac Sim's python.sh in the container).
+    @param run_dir This run's folder under logs/healthcheck.
+    @param rcfile coveragerc written by setup_coverage.
+    @param omit Patterns excluded when counting never-imported files; None for none.
+    @return {total, files: {path: (percent, missing, statements)}}; total is None with an error on failure.
+    """
     env = dict(os.environ, COVERAGE_FILE=str(run_dir / ".coverage"))
     base = [py, "-m", "coverage"]
     subprocess.run(base + ["combine", "--rcfile", str(rcfile), "--append"], cwd=run_dir, env=env,
@@ -276,7 +338,13 @@ def report_coverage(py: str, run_dir: Path, rcfile: Path, omit: list[str] | None
 
 
 def unmeasured_files(measured: dict, omit: list[str]) -> dict[str, int]:
-    """{repo-relative path: statement count} for every non-omitted ``src/**/*.py`` that coverage never saw."""
+    """
+    @brief {repo-relative path: statement count} for every non-omitted ``src/**/*.py`` that coverage never saw.
+
+    @param measured Files coverage measured, keyed by repo-relative path.
+    @param omit Glob patterns (repo-relative) excluded from coverage.
+    @return {path: statement count}.
+    """
     import fnmatch
 
     from coverage.python import PythonParser
@@ -301,6 +369,15 @@ def unmeasured_files(measured: dict, omit: list[str]) -> dict[str, int]:
 # Running one case
 # ---------------------------------------------------------------------------------------------------------------
 def run_case(case: Case, run_dir: Path, env: dict, py: str) -> Result:
+    """
+    @brief Run one case in bash with its timeout, write its log, and judge it against its expectations.
+
+    @param case Case to run.
+    @param run_dir This run's folder under logs/healthcheck.
+    @param env Environment for the command.
+    @param py Python launcher for the cases (Isaac Sim's python.sh in the container).
+    @return The Result.
+    """
     res = Result(case)
     log_path = run_dir / f"{case.id}.log"
     res.log = str(log_path)
@@ -376,6 +453,16 @@ def run_case(case: Case, run_dir: Path, env: dict, py: str) -> Result:
 # Reporting
 # ---------------------------------------------------------------------------------------------------------------
 def write_reports(results: list[Result], cov: dict | None, threshold: float, run_dir: Path, meta: dict) -> bool:
+    """
+    @brief Write report.md and junit.xml for the run.
+
+    @param results Results of every case.
+    @param cov Result of report_coverage, or None without coverage.
+    @param threshold Coverage threshold in percent; 0 never fails.
+    @param run_dir This run's folder under logs/healthcheck.
+    @param meta {sha, run_id, seconds} of the run.
+    @return True when no case failed and coverage meets the threshold.
+    """
     n = {s: sum(r.status == s for r in results) for s in ("PASS", "FAIL", "KNOWN", "SKIP")}
     cov_ok = True
     if cov is not None and threshold:
@@ -418,7 +505,14 @@ def write_reports(results: list[Result], cov: dict | None, threshold: float, run
 
 
 def print_coverage_summary(cov: dict, threshold: float, run_dir: Path, worst: int = 12) -> None:
-    """Console summary of the coverage run: total, the weakest files, and where the full reports are."""
+    """
+    @brief Console summary of the coverage run: total, the weakest files, and where the full reports are.
+
+    @param cov Result of report_coverage.
+    @param threshold Coverage threshold in percent; 0 never fails.
+    @param run_dir This run's folder under logs/healthcheck.
+    @param worst Number of lowest-covered files listed.
+    """
     print("\n" + "=" * 78)
     print("CODE COVERAGE (src/, every Python process the cases started)")
     print("=" * 78)
@@ -441,8 +535,12 @@ def print_coverage_summary(cov: dict, threshold: float, run_dir: Path, worst: in
 
 
 def give_back_ownership(run_dir: Path) -> None:
-    """The container runs as root: hand the run folder (and ``logs/healthcheck`` itself) to the user who started
-    ./healthcheck.sh, so they can read, move and delete the reports without sudo."""
+    """
+    @brief The container runs as root: hand the run folder (and ``logs/healthcheck`` itself) to the user who ran
+    the health check (healthcheck.sh), so they can read, move and delete the reports without sudo.
+
+    @param run_dir This run's folder under logs/healthcheck.
+    """
     uid, gid = os.environ.get("HEALTHCHECK_HOST_UID"), os.environ.get("HEALTHCHECK_HOST_GID")
     if not (uid and gid):
         return
@@ -452,6 +550,9 @@ def give_back_ownership(run_dir: Path) -> None:
 
 
 def clean_outputs() -> None:
+    """
+    @brief Delete the training and test outputs the cases left behind (OUTPUT_GLOBS).
+    """
     for pattern in OUTPUT_GLOBS:
         for p in REPO.glob(pattern):
             if p.is_dir():
@@ -461,6 +562,12 @@ def clean_outputs() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    @brief Health-check entry point: run the selected cases, collect coverage and write the reports.
+
+    @param argv Arguments; None reads sys.argv.
+    @return 0 when everything passed (or with --list), 1 otherwise.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", default=str(HERE / "cases.yaml"))
     ap.add_argument("--only", default=None, help="Comma-separated groups, case ids or id prefixes to run.")

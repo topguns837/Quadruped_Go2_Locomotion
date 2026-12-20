@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Wire protocol and desktop-side client for the Jetson relay (src/deploy/relay_jetson.py).
+"""
+@brief Wire protocol and desktop-side client for the Jetson relay (src/deploy/relay_jetson.py).
 
-Why this exists: the policy runs on the desktop, but the robot's low-level DDS only works on the robot's own
+@details Why this exists: the policy runs on the desktop, but the robot's low-level DDS only works on the robot's own
 192.168.123.0/24 network, which the desktop is not on when it is wireless. So a relay on the Jetson (which IS on
 that network, through its untouched eth0) speaks DDS to the robot and plain UDP/TCP to the desktop. This module
 holds everything both ends share, and the desktop's client. It imports neither torch nor the Unitree SDK, so
@@ -72,13 +73,25 @@ _SEQ_HALF = 0x7FFFFFFF
 
 
 def init_key(path: str) -> None:
-    """Create a new random secret at `path`, readable only by the owner. Refuses to overwrite an existing key."""
+    """
+    @brief Create a new random secret at `path`, readable only by the owner. Refuses to overwrite an existing key.
+
+    @param path Key file to create.
+    @throws FileExistsError The file already exists.
+    """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(secrets.token_hex(32) + "\n")
 
 
 def load_key(path: str) -> bytes:
+    """
+    @brief Read the hex shared secret from a key file.
+
+    @param path Key file written by init_key.
+    @return The key bytes.
+    @throws ValueError The key is shorter than 16 bytes.
+    """
     with open(path) as f:
         key = bytes.fromhex(f.read().strip())
     if len(key) < 16:
@@ -87,20 +100,45 @@ def load_key(path: str) -> bytes:
 
 
 def _mac(key: bytes, data: bytes) -> bytes:
+    """
+    @brief HMAC-SHA256 of data.
+
+    @param key Shared secret.
+    @param data Bytes to authenticate.
+    @return 32-byte digest.
+    """
     return hmac.new(key, data, hashlib.sha256).digest()
 
 
 def challenge_response(key: bytes, nonce_hex: str, label: str) -> str:
-    """HMAC over a nonce and a direction label, so a reply to one direction can't be replayed as the other."""
+    """
+    @brief HMAC over a nonce and a direction label, so a reply to one direction can't be replayed as the other.
+
+    @param key Shared secret.
+    @param nonce_hex Peer's nonce, hex.
+    @param label Direction label.
+    @return Response, hex.
+    """
     return _mac(key, label.encode() + bytes.fromhex(nonce_hex)).hex()
 
 
 def new_nonce() -> str:
+    """
+    @brief A random 16-byte nonce for the authentication handshake.
+
+    @return Nonce, hex.
+    """
     return secrets.token_hex(16)
 
 
 def seq_is_newer(seq: int, last: int | None) -> bool:
-    """True if `seq` is ahead of `last` (u32 wraparound aware). The first packet of a session is always newer."""
+    """
+    @brief True if `seq` is ahead of `last` (u32 wraparound aware). The first packet of a session is always newer.
+
+    @param seq Sequence number of the received packet.
+    @param last Last accepted sequence number, or None.
+    @return Whether the packet should be accepted.
+    """
     if last is None:
         return True
     return 0 < ((seq - last) & 0xFFFFFFFF) <= _SEQ_HALF
@@ -112,12 +150,28 @@ def seq_is_newer(seq: int, last: int | None) -> bool:
 
 
 def _seal(key: bytes, ptype: int, body: bytes) -> bytes:
+    """
+    @brief Prepend the header to a packet body and append its truncated HMAC tag.
+
+    @param key Shared secret.
+    @param ptype Packet type (TYPE_STATE or TYPE_CMD).
+    @param body Packed body.
+    @return The packet bytes.
+    """
     head = _HDR.pack(MAGIC, PROTOCOL_VERSION, ptype)
     return head + body + _mac(key, head + body)[:TAG_LEN]
 
 
 def _open(key: bytes, data: bytes, ptype: int, body_size: int) -> bytes | None:
-    """Returns the body if the packet is the right size, version and type and its tag verifies, else None."""
+    """
+    @brief Returns the body if the packet is the right size, version and type and its tag verifies, else None.
+
+    @param key Shared secret.
+    @param data Received packet.
+    @param ptype Expected packet type.
+    @param body_size Expected body size in bytes.
+    @return The body bytes, or None.
+    """
     if len(data) != _HDR.size + body_size + TAG_LEN:
         return None
     magic, version, got_type = _HDR.unpack_from(data, 0)
@@ -133,6 +187,27 @@ def pack_state(
     key: bytes, session: int, seq: int, t_ns: int, echo_seq: int, echo_t_ns: int, mode: int, flags: int,
     cmd_age_ms: int, joint_pos, joint_vel, tau_est, quat_wxyz, gyro, sport_vel, wireless_remote: bytes,
 ) -> bytes:
+    """
+    @brief Build an authenticated STATE packet (relay to desktop).
+
+    @param key Shared secret.
+    @param session Session id from the handshake.
+    @param seq Packet sequence number.
+    @param t_ns Relay send time (ns).
+    @param echo_seq Sequence number of the last command received, for the RTT.
+    @param echo_t_ns Send time of that command (ns), echoed back.
+    @param mode Relay mode code.
+    @param flags Status bit flags.
+    @param cmd_age_ms Age of the last command at the relay (ms), clamped to 0..65535.
+    @param joint_pos Joint positions, SDK order (rad).
+    @param joint_vel Joint velocities, SDK order (rad/s).
+    @param tau_est Estimated joint torques, SDK order (Nm).
+    @param quat_wxyz IMU orientation (w, x, y, z).
+    @param gyro Body angular velocity (rad/s).
+    @param sport_vel SportModeState velocity estimate (m/s).
+    @param wireless_remote Raw 40-byte controller state.
+    @return The packet bytes.
+    """
     body = _STATE_BODY.pack(
         session & 0xFFFFFFFF, seq & 0xFFFFFFFF, t_ns & 0xFFFFFFFFFFFFFFFF, echo_seq & 0xFFFFFFFF,
         echo_t_ns & 0xFFFFFFFFFFFFFFFF, mode, flags, min(max(int(cmd_age_ms), 0), 0xFFFF),
@@ -142,6 +217,13 @@ def pack_state(
 
 
 def unpack_state(key: bytes, data: bytes) -> dict | None:
+    """
+    @brief Verify and decode a STATE packet.
+
+    @param key Shared secret.
+    @param data Received packet.
+    @return Dict of the pack_state fields, or None when the packet does not verify.
+    """
     body = _open(key, data, TYPE_STATE, _STATE_BODY.size)
     if body is None:
         return None
@@ -155,6 +237,18 @@ def unpack_state(key: bytes, data: bytes) -> dict | None:
 
 
 def pack_cmd(key: bytes, session: int, seq: int, t_ns: int, target_sdk_order, kp: float, kd: float) -> bytes:
+    """
+    @brief Build an authenticated CMD packet (desktop to relay).
+
+    @param key Shared secret.
+    @param session Session id from the handshake.
+    @param seq Packet sequence number.
+    @param t_ns Desktop send time (ns).
+    @param target_sdk_order 12 joint targets, SDK order (rad).
+    @param kp Stiffness.
+    @param kd Damping.
+    @return The packet bytes.
+    """
     body = _CMD_BODY.pack(
         session & 0xFFFFFFFF, seq & 0xFFFFFFFF, t_ns & 0xFFFFFFFFFFFFFFFF, *target_sdk_order, kp, kd, 0
     )
@@ -162,6 +256,13 @@ def pack_cmd(key: bytes, session: int, seq: int, t_ns: int, target_sdk_order, kp
 
 
 def unpack_cmd(key: bytes, data: bytes) -> dict | None:
+    """
+    @brief Verify and decode a CMD packet.
+
+    @param key Shared secret.
+    @param data Received packet.
+    @return {session, seq, t_ns, target, kp, kd}, or None when the packet does not verify.
+    """
     body = _open(key, data, TYPE_CMD, _CMD_BODY.size)
     if body is None:
         return None
@@ -170,6 +271,12 @@ def unpack_cmd(key: bytes, data: bytes) -> dict | None:
 
 
 def all_finite(values) -> bool:
+    """
+    @brief Whether every value is finite (no NaN or inf).
+
+    @param values Numbers to check.
+    @return True when all are finite.
+    """
     return all(math.isfinite(x) for x in values)
 
 
@@ -179,9 +286,16 @@ def all_finite(values) -> bool:
 
 
 class JsonLineSocket:
-    """Newline-delimited JSON over a connected TCP socket. send() is thread-safe; recv() is for one reader."""
+    """
+    @brief Newline-delimited JSON over a connected TCP socket. send() is thread-safe; recv() is for one reader.
+    """
 
     def __init__(self, sock: socket.socket):
+        """
+        @brief Wrap a connected socket; enables TCP_NODELAY and keepalive where supported.
+
+        @param sock Connected stream socket.
+        """
         self._sock = sock
         self._buf = b""
         self._send_lock = threading.Lock()
@@ -193,12 +307,23 @@ class JsonLineSocket:
                 pass
 
     def send(self, obj: dict) -> None:
+        """
+        @brief Send one message as a JSON line (thread-safe).
+
+        @param obj Message.
+        """
         data = json.dumps(obj, separators=(",", ":")).encode() + b"\n"
         with self._send_lock:
             self._sock.sendall(data)
 
     def recv(self, timeout: float | None) -> dict | None:
-        """Next message, or None on timeout. Raises ConnectionError if the peer closed the connection."""
+        """
+        @brief Next message, or None on timeout. Raises ConnectionError if the peer closed the connection.
+
+        @param timeout Seconds to wait; None blocks.
+        @return The decoded message, or None on timeout.
+        @throws ConnectionError The peer closed the connection.
+        """
         while b"\n" not in self._buf:
             self._sock.settimeout(timeout)
             try:
@@ -214,6 +339,9 @@ class JsonLineSocket:
         return json.loads(line.decode())
 
     def close(self) -> None:
+        """
+        @brief Close the socket, ignoring errors.
+        """
         try:
             self._sock.close()
         except OSError:
@@ -226,21 +354,40 @@ class JsonLineSocket:
 
 
 class RelayError(RuntimeError):
+    """
+    @brief The relay refused, failed or became unhealthy.
+    """
+
     pass
 
 
 class RelayClient:
-    """The desktop's end of the relay link. Feeds a deploy_real.LatestRobotState (via its existing
-    update_from_low_state / update_from_sportmode_state methods, plus its `ready` flag) from STATE packets, and
-    streams the contents of a LowCmdTarget (get/get_kp/get_kd) to the relay as CMD packets. `isaac_to_sdk` maps the policy's joint order to the SDK order the relay expects
-    (the relay never needs to know the joint maps)."""
+    """
+    @brief The desktop's end of the relay link. Feeds a deploy_real.LatestRobotState (via its existing
+    update_from_low_state / update_from_sportmode_state methods, plus its `ready` flag) from STATE packets, and streams
+    the contents of a LowCmdTarget (get/get_kp/get_kd) to the relay as CMD packets. `isaac_to_sdk` maps the policy's
+    joint order to the SDK order the relay expects (the relay never needs to know the joint maps).
+    """
 
     def __init__(self, host: str, key: bytes, state, isaac_to_sdk: list[int], control_port: int = DEFAULT_CONTROL_PORT,
                  cmd_port: int = DEFAULT_CMD_PORT, cmd_rate_hz: float = 100.0, run_log=None,
                  allow_impairment: bool = False, impairment_seed: int = 0):
-        """run_log: an optional runlog.RunLog; when given, every command sent and every state packet received is
-        written to tx_cmd.csv / rx_state.csv. allow_impairment: lets set_impairment() inject loss/delay/reorder/
-        stalls into the COMMAND path (the relay must agree, and only does on the loopback fake-robot setup)."""
+        """
+        @brief run_log: an optional runlog.RunLog; when given, every command sent and every state packet received is
+        written to tx_cmd.csv / rx_state.csv. allow_impairment: lets set_impairment() inject loss/delay/reorder/ stalls
+        into the COMMAND path (the relay must agree, and only does on the loopback fake-robot setup).
+
+        @param host Relay (Jetson) address.
+        @param key Shared secret.
+        @param state deploy_real.LatestRobotState fed from STATE packets.
+        @param isaac_to_sdk Index map from Isaac slot to SDK motor.
+        @param control_port Relay TCP control port.
+        @param cmd_port Relay UDP command port.
+        @param cmd_rate_hz Command send rate.
+        @param run_log Optional runlog.RunLog; None for no per-packet logs.
+        @param allow_impairment Allow set_impairment() on the command path.
+        @param impairment_seed RNG seed of the command-path impairment.
+        """
         self.host = host
         self.key = key
         self.state = state
@@ -293,6 +440,13 @@ class RelayClient:
     # ---- connection -------------------------------------------------------------------------------------
 
     def connect(self, timeout_s: float = 5.0) -> None:
+        """
+        @brief Authenticate with the relay (mutual challenge-response), open the UDP sockets and start the receive
+        threads.
+
+        @param timeout_s Seconds to wait for each handshake step.
+        @throws RelayError Protocol mismatch, wrong key or a failed handshake.
+        """
         sock = socket.create_connection((self.host, self.control_port), timeout=timeout_s)
         self._ctl = JsonLineSocket(sock)
         msg = self._ctl.recv(timeout_s)
@@ -338,6 +492,9 @@ class RelayClient:
             self._threads.append(t)
 
     def _state_loop(self) -> None:
+        """
+        @brief Receive thread: verify STATE packets, drop stale ones, log them and feed the robot state.
+        """
         while not self._stop.is_set():
             try:
                 data, addr = self._udp_state.recvfrom(2048)
@@ -398,6 +555,9 @@ class RelayClient:
             self.state.update_from_sportmode_state(SimpleNamespace(velocity=pkt["sport_vel"]))
 
     def _control_loop(self) -> None:
+        """
+        @brief Control-channel thread: record relay events (damped, release replies, impairment acks).
+        """
         try:
             while not self._stop.is_set():
                 msg = self._ctl.recv(0.5)
@@ -421,6 +581,12 @@ class RelayClient:
                 self._events_cv.notify_all()
 
     def _next_event(self, timeout_s: float) -> dict | None:
+        """
+        @brief Wait for the next control-channel event.
+
+        @param timeout_s Seconds to wait.
+        @return The event message, or None on timeout.
+        """
         end = time.monotonic() + timeout_s
         with self._events_cv:
             while not self._events:
@@ -433,6 +599,12 @@ class RelayClient:
     # ---- operations -------------------------------------------------------------------------------------
 
     def wait_for_state(self, timeout_s: float = 10.0) -> bool:
+        """
+        @brief Wait until the first valid STATE packet has arrived.
+
+        @param timeout_s Seconds to wait.
+        @return True when state is ready, False on timeout.
+        """
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             if self.state.ready:
@@ -441,9 +613,17 @@ class RelayClient:
         return False
 
     def request_release(self, stand_down: bool, skip: bool, on_need_confirm, timeout_s: float = 600.0) -> None:
-        """Ask the relay to release the onboard controller (a DDS RPC only the relay can make). If a mode is
-        active the relay asks for operator confirmation first; `on_need_confirm` (the existing checklist prompt)
-        runs here on the desktop and its return is the confirmation. Raises RelayError if the release failed."""
+        """
+        @brief Ask the relay to release the onboard controller (a DDS RPC only the relay can make). If a mode is active
+        the relay asks for operator confirmation first; `on_need_confirm` (the existing checklist prompt) runs here on
+        the desktop and its return is the confirmation. Raises RelayError if the release failed.
+
+        @param stand_down Ask the relay to StandDown before releasing.
+        @param skip Skip the release (the robot is already released).
+        @param on_need_confirm Callback run when the relay needs operator confirmation; its return confirms.
+        @param timeout_s Seconds to wait for the result.
+        @throws RelayError The release failed or timed out.
+        """
         self._ctl.send({"type": "release", "stand_down": bool(stand_down), "skip": bool(skip)})
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
@@ -463,12 +643,20 @@ class RelayClient:
         raise RelayError("Timed out waiting for the relay to finish the release.")
 
     def start_command_stream(self, target_buf) -> None:
+        """
+        @brief Start sending commands from target_buf at cmd_rate_hz on a daemon thread.
+
+        @param target_buf deploy_real.LowCmdTarget with the latest targets and gains.
+        """
         self._target_buf = target_buf
         t = threading.Thread(target=self._cmd_loop, name="relay-cmd-tx", daemon=True)
         t.start()
         self._threads.append(t)
 
     def _cmd_loop(self) -> None:
+        """
+        @brief Command thread: send one command per period until stopped.
+        """
         next_t = time.monotonic()
         while not self._stop.is_set():
             self._send_cmd_once()
@@ -480,6 +668,11 @@ class RelayClient:
                 next_t = time.monotonic()
 
     def _send_cmd_once(self, force_damp: bool = False) -> None:
+        """
+        @brief Send the current targets as one CMD packet (through the impairment shim if enabled) and log it.
+
+        @param force_damp Send kp 0 (damping only) instead of the buffer's kp.
+        """
         if self.session is None or self._target_buf is None:
             return
         target_isaac = self._target_buf.get()
@@ -509,9 +702,16 @@ class RelayClient:
         self._tx_log.row(self.log.clock.mono(), time.time(), seq, action, delay_ms, kp, kd, self.phase)
 
     def set_impairment(self, phase: str, profile: dict, timeout_s: float = 3.0) -> None:
-        """Switch the test impairment profile for BOTH directions. The relay is told first and must agree (it only
-        does on the loopback fake-robot setup); only then is the local command-path shim switched, so a relay on a
-        real interface can never end up with one-sided impairments. Raises RelayError on refusal."""
+        """
+        @brief Switch the test impairment profile for BOTH directions. The relay is told first and must agree (it only
+        does on the loopback fake-robot setup); only then is the local command-path shim switched, so a relay on a real
+        interface can never end up with one-sided impairments. Raises RelayError on refusal.
+
+        @param phase Phase name, for the logs.
+        @param profile Impairment profile (see impair.py).
+        @param timeout_s Seconds to wait for the relay's acknowledgement.
+        @throws RelayError Impairments are not enabled, or the relay refused or did not answer.
+        """
         if self._impair is None:
             raise RelayError("impairments were not enabled for this client (allow_impairment=False)")
         self._impair_ack_evt.clear()
@@ -525,7 +725,11 @@ class RelayClient:
         self.log.event(f"[impair] phase={phase} profile={profile}")
 
     def take_window(self) -> dict:
-        """Statistics since the last call (for the 1 Hz metrics row), then reset the window."""
+        """
+        @brief Statistics since the last call (for the 1 Hz metrics row), then reset the window.
+
+        @return {rtt, gap, ok, stale, bad, tx, tx_dropped} for the window just ended.
+        """
         with self._win_lock:
             w, self._win = self._win, {
                 "rtt": rlg.Histogram(thresholds=(30.0, 50.0, 100.0, 150.0)),
@@ -534,21 +738,30 @@ class RelayClient:
         return w
 
     def raise_if_unhealthy(self) -> None:
-        """Called from the safety monitor each tick. The run is over if the relay latched damping, or if the
-        control connection died (the relay damps on its own when that happens, so stopping here is consistent)."""
+        """
+        @brief Called from the safety monitor each tick. The run is over if the relay latched damping, or if the control
+        connection died (the relay damps on its own when that happens, so stopping here is consistent).
+        """
         if self._closed_reason is not None:
             raise RelayError(f"Relay control connection lost ({self._closed_reason}).")
         if self.relay_mode == MODE_DAMPED:
             raise RelayError(f"Relay is damping the robot ({self.relay_damp_reason or 'reason not reported yet'}).")
 
     def rtt_stats(self) -> dict:
+        """
+        @brief Round-trip-time statistics over the whole run.
+
+        @return {count, median_ms, p95_ms, max_ms}, or {count: 0} without samples.
+        """
         s = sorted(self._rtts_ms)
         if not s:
             return {"count": 0}
         return {"count": len(s), "median_ms": s[len(s) // 2], "p95_ms": s[min(len(s) - 1, int(0.95 * len(s)))], "max_ms": s[-1]}
 
     def damp_and_close(self) -> None:
-        """Exit path: tell the relay to damp, keep sending damping commands briefly, then close. Safe to call twice."""
+        """
+        @brief Exit path: tell the relay to damp, keep sending damping commands briefly, then close. Safe to call twice.
+        """
         if self._ctl is not None:
             try:
                 self._ctl.send({"type": "damp"})
@@ -561,6 +774,9 @@ class RelayClient:
         self.close()
 
     def close(self) -> None:
+        """
+        @brief Stop the threads, tell the relay to shut down and close the sockets.
+        """
         self._stop.set()
         if self._impair is not None:
             self._impair.close()

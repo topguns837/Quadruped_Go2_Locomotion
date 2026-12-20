@@ -3,13 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tier-1 (zero-movement) hardware pre-flight checks -- read-only, structurally incapable of commanding the
-robot. Deliberately does NOT import ChannelPublisher, LowCmd_, or anything else that could send data to the
-robot: this file only subscribes to rt/lowstate and rt/sportmodestate and prints what it receives, so it's
-safe to run against a standing, rig-mounted robot before ever touching release_motion_control() (which
-crouches the robot via its own StandDown()) or LowCmd publishing (see src/deploy/README.md's Tier 1 / Tier 2 split).
+"""
+@brief Tier-1 (zero-movement) hardware pre-flight checks -- read-only, structurally incapable of commanding the robot.
+Deliberately does NOT import ChannelPublisher, LowCmd_, or anything else that could send data to the robot: this file
+only subscribes to rt/lowstate and rt/sportmodestate and prints what it receives, so it's safe to run against a
+standing, rig-mounted robot before ever touching release_motion_control() (which crouches the robot via its own
+StandDown()) or LowCmd publishing (see src/deploy/README.md's Tier 1 / Tier 2 split).
 
-Reuses deploy_real.py's own helpers directly (config loading, joint-index mapping, state buffer, quaternion
+@details Reuses deploy_real.py's own helpers directly (config loading, joint-index mapping, state buffer, quaternion
 math, observation assembly) rather than reimplementing them -- see that file for what each does.
 
 Default output is a compact ~4-line status block per interval (connectivity / gravity / joints),
@@ -51,9 +52,16 @@ STABLE_RANGE_THRESHOLD = 0.05  # per-joint (max-min) delta narrower than this ov
 
 
 class TopicHealth:
-    """Tracks message count/recency/rate for one DDS topic, both live and across the whole run."""
+    """
+    @brief Tracks message count/recency/rate for one DDS topic, both live and across the whole run.
+    """
 
     def __init__(self, name: str):
+        """
+        @brief Start counting messages of one topic from now.
+
+        @param name Topic name, for the status lines.
+        """
         self.name = name
         self.count = 0
         self.last_received = None
@@ -61,23 +69,43 @@ class TopicHealth:
         self.ever_stale = False
 
     def mark(self) -> None:
+        """
+        @brief Record one received message.
+        """
         self.count += 1
         self.last_received = time.monotonic()
 
     def is_stale(self) -> bool:
+        """
+        @brief Whether no message arrived within STALE_AFTER_S.
+
+        @return True when stale or never received.
+        """
         return self.last_received is None or (time.monotonic() - self.last_received) > STALE_AFTER_S
 
     def poll_stale(self) -> None:
-        """Call once per interval tick (not just on message receipt) so a topic that goes silent mid-run is
-        captured in ever_stale even if messages resume before the final summary is printed."""
+        """
+        @brief Call once per interval tick (not just on message receipt) so a topic that goes silent mid-run is captured
+        in ever_stale even if messages resume before the final summary is printed.
+        """
         if self.is_stale():
             self.ever_stale = True
 
     def rate_hz(self) -> float:
+        """
+        @brief Average message rate since start.
+
+        @return Rate in Hz.
+        """
         elapsed = time.monotonic() - self.start_time
         return self.count / elapsed if elapsed > 0 else 0.0
 
     def compact_status(self) -> str:
+        """
+        @brief One-line status for the periodic report.
+
+        @return e.g. rt/lowstate OK (5000 msgs, ~500 Hz).
+        """
         if self.last_received is None:
             return f"{self.name} NO DATA"
         flag = "STALE" if self.is_stale() else "OK"
@@ -85,14 +113,26 @@ class TopicHealth:
 
 
 class JointTracker:
-    """Accumulates min/max delta-from-default per joint across the whole run."""
+    """
+    @brief Accumulates min/max delta-from-default per joint across the whole run.
+    """
 
     def __init__(self, joint_names: list[str]):
+        """
+        @brief Start with no samples for each joint.
+
+        @param joint_names Joint names to track.
+        """
         self.names = list(joint_names)
         self.min_delta = {n: None for n in self.names}
         self.max_delta = {n: None for n in self.names}
 
     def update(self, deltas: dict[str, float]) -> None:
+        """
+        @brief Widen each joint's min/max with new deltas.
+
+        @param deltas {joint name: position minus default (rad)}.
+        """
         for name, d in deltas.items():
             if self.min_delta[name] is None or d < self.min_delta[name]:
                 self.min_delta[name] = d
@@ -101,30 +141,64 @@ class JointTracker:
 
 
 class GravityTracker:
-    """Accumulates projected_gravity error across the whole run."""
+    """
+    @brief Accumulates projected_gravity error across the whole run.
+    """
 
     def __init__(self):
+        """
+        @brief Start with no samples.
+        """
         self.errors: list[float] = []
 
     def update(self, err: float) -> None:
+        """
+        @brief Record one gravity error.
+
+        @param err Value from gravity_error.
+        """
         self.errors.append(err)
 
     def stats(self) -> tuple[float, float, float] | None:
+        """
+        @brief Min, max and mean of the recorded errors.
+
+        @return (min, max, mean), or None without samples.
+        """
         if not self.errors:
             return None
         return min(self.errors), max(self.errors), sum(self.errors) / len(self.errors)
 
 
 def gravity_error(projected_gravity: tuple[float, float, float]) -> float:
+    """
+    @brief Distance of the measured projected gravity from an upright robot's (0, 0, -1).
+
+    @param projected_gravity Gravity direction in the body frame.
+    @return Euclidean distance; 0 when level.
+    """
     return sum((a - b) ** 2 for a, b in zip(projected_gravity, (0.0, 0.0, -1.0))) ** 0.5
 
 
 def compute_joint_deltas(cfg: dr.DeployConfig, joint_pos_sdk_order: list[float]) -> dict[str, float]:
+    """
+    @brief Each joint's offset from the default pose.
+
+    @param cfg Deploy config (default pose, SDK order).
+    @param joint_pos_sdk_order Measured positions in SDK order (rad).
+    @return {joint name: position minus default (rad)}.
+    """
     default_sdk_order = [cfg.default_joint_pos[name] for name in cfg.sdk_joint_order]
     return {name: q - q0 for name, q, q0 in zip(cfg.sdk_joint_order, joint_pos_sdk_order, default_sdk_order)}
 
 
 def compact_joint_summary(deltas: dict[str, float]) -> str:
+    """
+    @brief One-line joint status naming the joints beyond JOINT_WARN_THRESHOLD.
+
+    @param deltas {joint name: position minus default (rad)}.
+    @return e.g. 12/12 ok.
+    """
     warns = [(n, d) for n, d in deltas.items() if abs(d) > JOINT_WARN_THRESHOLD]
     ok_count = len(deltas) - len(warns)
     if not warns:
@@ -134,6 +208,14 @@ def compact_joint_summary(deltas: dict[str, float]) -> str:
 
 
 def verbose_joint_lines(cfg: dr.DeployConfig, joint_pos_sdk_order: list[float], deltas: dict[str, float]) -> list[str]:
+    """
+    @brief One line per joint with position, default and delta, for --verbose.
+
+    @param cfg Deploy config (default pose, SDK order).
+    @param joint_pos_sdk_order Measured positions in SDK order (rad).
+    @param deltas {joint name: position minus default (rad)}.
+    @return Printable lines.
+    """
     lines = []
     default_sdk_order = [cfg.default_joint_pos[name] for name in cfg.sdk_joint_order]
     for name, q, q0 in zip(cfg.sdk_joint_order, joint_pos_sdk_order, default_sdk_order):
@@ -149,6 +231,15 @@ def print_summary(
     joint_tracker: JointTracker,
     gravity_tracker: GravityTracker,
 ) -> bool:
+    """
+    @brief Print the final pre-flight summary and verdict.
+
+    @param low_state_health rt/lowstate health.
+    @param sportmode_health rt/sportmodestate health.
+    @param joint_tracker Per-joint min/max deltas over the run.
+    @param gravity_tracker Gravity errors over the run.
+    @return True when no check failed.
+    """
     print("\n" + "=" * 74)
     print("PRE-FLIGHT SUMMARY")
     print("=" * 74)
@@ -232,11 +323,12 @@ _DASHBOARD_EXCLUDE_PANELS = (
 
 
 def launch_live_dashboard(logdir: str, interval: float, startup_timeout: float = 15.0) -> None:
-    """Spawns src/common/live_dashboard.py (PNG-output mode) and feh as subprocesses, same
-    Popen+atexit.register(proc.terminate) pattern deploy_real.py's launch_slider() already uses for the
-    manual-command slider -- both child processes are cleaned up automatically when this script exits.
+    """
+    @brief Spawns src/common/live_dashboard.py (PNG-output mode) and feh as subprocesses, same
+    Popen+atexit.register(proc.terminate) pattern deploy_real.py's launch_slider() already uses for the manual-command
+    slider -- both child processes are cleaned up automatically when this script exits.
 
-    Unlike launch_slider() (which runs the slider under a *different*, system Python and must strip
+    @details Unlike launch_slider() (which runs the slider under a *different*, system Python and must strip
     PYTHONPATH/LD_LIBRARY_PATH to avoid an ABI mismatch), live_dashboard.py is launched here under
     `sys.executable` -- the exact same interpreter this script is already running under -- since it never
     touches pxr/Omniverse/SimulationApp either (matches deploy_real.py's own interpreter-choice reasoning),
@@ -249,6 +341,10 @@ def launch_live_dashboard(logdir: str, interval: float, startup_timeout: float =
     feh pane started after, with a human naturally pausing in between) never hit this; launching both
     programmatically back-to-back does, every time, since live_dashboard.py takes a few seconds to import
     matplotlib/tensorboard and render its first frame. Polling for the file closes that race.
+
+    @param logdir TensorBoard folder the dashboard reads.
+    @param interval Seconds between redraws.
+    @param startup_timeout Seconds to wait for the first frame before giving up on feh.
     """
     common_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "common")
     live_dashboard_script = os.path.join(common_dir, "live_dashboard.py")
@@ -285,6 +381,11 @@ def launch_live_dashboard(logdir: str, interval: float, startup_timeout: float =
 
 
 def parse_args():
+    """
+    @brief Parse the command line.
+
+    @return Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description="Read-only Tier-1 pre-flight checks (see src/deploy/README.md).")
     parser.add_argument("--config", type=str, default="src/deploy/profiles/go2_locomotion.yaml")
     parser.add_argument("--network_interface", type=str, default=None, help="Overrides the config file's value.")
@@ -315,6 +416,11 @@ def parse_args():
 
 
 def main():
+    """
+    @brief Read-only pre-flight check: watch the robot state topics and print a pass/fail summary.
+
+    @return 0 when the checks pass, 1 otherwise.
+    """
     args = parse_args()
     cfg = dr.load_config(args.config, args.network_interface)
     sdk_to_isaac, _ = dr.build_joint_index_maps(cfg)
@@ -346,6 +452,11 @@ def main():
     ChannelFactoryInitialize(0, cfg.network_interface)
 
     def _on_low_state(msg: LowState_):
+        """
+        @brief rt/lowstate callback: store the state, count it and log the joints when plotting.
+
+        @param msg LowState_ message.
+        """
         state.update_from_low_state(msg)
         low_state_health.mark()
         if live_plot_writer is not None:
@@ -359,6 +470,11 @@ def main():
                 live_plot_writer.flush()
 
     def _on_sportmode_state(msg: SportModeState_):
+        """
+        @brief rt/sportmodestate callback: store the velocity and count it.
+
+        @param msg SportModeState_ message.
+        """
         state.update_from_sportmode_state(msg)
         sportmode_health.mark()
 

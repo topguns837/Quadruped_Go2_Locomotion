@@ -3,6 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+"""
+@brief RSL-RL PPO runner configuration (network sizes, PPO hyperparameters, experiment name) for the Go2 tasks.
+"""
+
 from isaaclab.utils import configclass
 
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg
@@ -10,6 +14,13 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 
 @configclass
 class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
+    """
+    @brief PPO runner settings for Quadruped-Locomotion-Go2: asymmetric actor-critic, [256, 512, 128] ELU networks.
+
+    @details The actor sees the hardware-available policy observation group and the critic the privileged critic
+    group. Training profiles override the algorithm values per run; the network sizes are fixed here.
+    """
+
     num_steps_per_env = 24
     max_iterations = 10000
     save_interval = 100

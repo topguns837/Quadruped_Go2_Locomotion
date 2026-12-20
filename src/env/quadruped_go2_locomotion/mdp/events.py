@@ -3,8 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Domain-randomisation events whose strength follows the curriculum difficulty scale.
+"""
+@brief Domain-randomisation events whose strength follows the curriculum difficulty scale.
 
+@details
 Each function reads ``env.difficulty_scale`` (a float in [0, 1], written by ``curriculums.difficulty_scale``) and
 multiplies its randomisation range by it: at 0 the event does nothing, at 1 it reaches the full range. The scale
 defaults to 0 when no curriculum term has run, so a config without the curriculum trains with none of these.
@@ -29,6 +31,12 @@ if TYPE_CHECKING:
 
 
 def _scale(env: ManagerBasedEnv) -> float:
+    """
+    @brief The current curriculum difficulty, or 0 when no curriculum is running.
+
+    @param env The environment.
+    @return env.difficulty_scale in [0, 1].
+    """
     return float(getattr(env, "difficulty_scale", 0.0))
 
 
@@ -39,10 +47,18 @@ def randomize_base_mass_curriculum(
     max_abs_kg: float,
     min_mass: float = 0.5,
 ):
-    """Add ``U(-max_abs_kg * s, +max_abs_kg * s)`` kg to the selected bodies, with the inertia scaled to match.
+    """
+    @brief Add ``U(-max_abs_kg * s, +max_abs_kg * s)`` kg to the selected bodies, with the inertia scaled to match.
 
+    @details
     Mirrors ``isaaclab.envs.mdp.randomize_rigid_body_mass`` (operation="add", recompute_inertia=True): the draw starts
     from ``default_mass`` each time, so redrawing every episode does not accumulate.
+
+    @param env The environment; its difficulty_scale s sets the range.
+    @param env_ids Environments to apply to; None means all.
+    @param asset_cfg Robot and bodies whose mass changes.
+    @param max_abs_kg Largest mass offset in kg at full difficulty.
+    @param min_mass Lower bound on each body's resulting mass (kg).
     """
     asset: Articulation = env.scene[asset_cfg.name]
     # the physx view works on CPU tensors
@@ -67,14 +83,22 @@ def randomize_base_mass_curriculum(
 
 
 class randomize_base_com_curriculum(ManagerTermBase):
-    """Offset the centre of mass of the selected bodies by ``U(-max_xyz * s, +max_xyz * s)`` metres per axis.
+    """
+    @brief Offset the centre of mass of the selected bodies by ``U(-max_xyz * s, +max_xyz * s)`` metres per axis.
 
+    @details
     ``isaaclab.envs.mdp.randomize_rigid_body_com`` does ``com += sample``, which at ``reset`` frequency would random
     walk the centre of mass further away every episode. This keeps the original centre of mass (read on the first
     call, before anything has changed it) and sets ``default + offset`` instead.
     """
 
     def __init__(self, cfg, env: ManagerBasedEnv):
+        """
+        @brief Prepare to record the original centres of mass on the first call.
+
+        @param cfg Event term config.
+        @param env The environment.
+        """
         super().__init__(cfg, env)
         self._default_coms: torch.Tensor | None = None
 
@@ -85,6 +109,14 @@ class randomize_base_com_curriculum(ManagerTermBase):
         asset_cfg: SceneEntityCfg,
         max_xyz: tuple[float, float, float],
     ):
+        """
+        @brief Set each selected body's centre of mass to its original position plus a fresh random offset.
+
+        @param env The environment; its difficulty_scale s sets the range.
+        @param env_ids Environments to apply to; None means all.
+        @param asset_cfg Robot and bodies whose centre of mass moves.
+        @param max_xyz Largest offset per axis (m) at full difficulty.
+        """
         asset: Articulation = env.scene[asset_cfg.name]
         env_ids = torch.arange(env.scene.num_envs, device="cpu") if env_ids is None else env_ids.cpu()
         if asset_cfg.body_ids == slice(None):
@@ -108,10 +140,17 @@ def push_velocity_curriculum(
     max_velocity: float,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ):
-    """Kick the base with a random planar velocity ``U(-max_velocity * s, +max_velocity * s)`` on x and y.
+    """
+    @brief Kick the base with a random planar velocity ``U(-max_velocity * s, +max_velocity * s)`` on x and y.
 
+    @details
     Same as ``isaaclab.envs.mdp.push_by_setting_velocity`` (the velocity is ADDED to the current root velocity), but
     the range follows the curriculum difficulty ``s``: at 0 the kick is exactly zero, at 1 it is ``max_velocity``.
+
+    @param env The environment; its difficulty_scale s sets the range.
+    @param env_ids Environments to push.
+    @param max_velocity Largest kick per axis (m/s) at full difficulty.
+    @param asset_cfg The robot to push.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     s = _scale(env)
@@ -127,9 +166,17 @@ def push_force_curriculum(
     max_torque: float,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ):
-    """Apply a random external force and torque ``U(-max * s, +max * s)`` to the selected bodies.
+    """
+    @brief Apply a random external force and torque ``U(-max * s, +max * s)`` to the selected bodies.
 
+    @details
     Mirrors ``isaaclab.envs.mdp.apply_external_force_torque``: the wrench persists until the next interval draw.
+
+    @param env The environment; its difficulty_scale s sets the range.
+    @param env_ids Environments to apply to; None means all.
+    @param max_force Largest force per axis (N) at full difficulty.
+    @param max_torque Largest torque per axis (Nm) at full difficulty.
+    @param asset_cfg Robot and bodies the wrench is applied to.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     if env_ids is None:
