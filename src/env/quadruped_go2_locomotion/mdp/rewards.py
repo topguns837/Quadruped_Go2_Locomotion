@@ -14,7 +14,7 @@ from isaaclab.envs.mdp import rewards as _stock
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.utils.math import wrap_to_pi
 
-from . import diagnostics, gait_math
+from . import diagnostics, gait_math, sensor_names
 from .height_command import adaptive_height_target
 
 if TYPE_CHECKING:
@@ -196,7 +196,7 @@ def foot_sliding_exp(
     # --- map sensor body names → feet local sensor indices ---
     # The contact sensor and articulation have independent index spaces; match by name.
     sensor_name_to_idx = {
-        name: i for i, name in enumerate(contact_sensor.body_names)
+        name: i for i, name in enumerate(sensor_names.body_names(contact_sensor))
     }
     feet_sensor_local: dict[str, int] = {}  # foot name → local index in contact sensor
     for fname in resolved_names:
@@ -227,7 +227,7 @@ def foot_sliding_exp(
 
     # Build a (num_sensor_bodies, n_feet) boolean mapping: which sensor entries correspond to which feet
     foot_to_sensor = torch.zeros(
-        len(contact_sensor.body_names), n_feet, dtype=torch.bool, device=is_contact_all.device
+        len(sensor_names.body_names(contact_sensor)), n_feet, dtype=torch.bool, device=is_contact_all.device
     )
     for fname, sensor_local_id in feet_sensor_local.items():
         art_idx = resolved_names.index(fname)
@@ -313,7 +313,7 @@ def foot_lift_exp(
 
     # --- map sensor body names → feet local sensor indices ---
     sensor_name_to_idx = {
-        name: i for i, name in enumerate(contact_sensor.body_names)
+        name: i for i, name in enumerate(sensor_names.body_names(contact_sensor))
     }
     feet_sensor_local: dict[str, int] = {}
     for fname in resolved_names:
@@ -342,7 +342,7 @@ def foot_lift_exp(
     # Contacted feet (stance phase): reward = 1 (neutral)
     n_feet = len(resolved_names)
     foot_to_sensor = torch.zeros(
-        len(contact_sensor.body_names), n_feet, dtype=torch.bool, device=is_contact_all.device
+        len(sensor_names.body_names(contact_sensor)), n_feet, dtype=torch.bool, device=is_contact_all.device
     )
     for fname, sensor_local_id in feet_sensor_local.items():
         art_idx = resolved_names.index(fname)
@@ -484,8 +484,8 @@ class GaitDiagonalCoordination(ManagerTermBase):
         super().__init__(cfg, env)
         sensor = env.scene.sensors[cfg.params["sensor_cfg"].name]
         pairs = cfg.params.get("diagonal_pairs", (("FL_foot", "RR_foot"), ("FR_foot", "RL_foot")))
-        self._idx_a = sensor.find_bodies(list(pairs[0]))[0]
-        self._idx_b = sensor.find_bodies(list(pairs[1]))[0]
+        self._idx_a = sensor_names.find_bodies(sensor, list(pairs[0]))[0]
+        self._idx_b = sensor_names.find_bodies(sensor, list(pairs[1]))[0]
         if len(self._idx_a) != 2 or len(self._idx_b) != 2:
             raise ValueError(f"diagonal_pairs {pairs} did not resolve to 2 sensor bodies each")
         self._ema = torch.zeros(env.num_envs, device=env.device)
@@ -544,7 +544,7 @@ def stand_still_default_pose(
     """
     asset: Articulation = env.scene[asset_cfg.name]
     sensor = env.scene.sensors[sensor_cfg.name]
-    feet_idx = sensor.find_bodies(feet_body_names)[0]
+    feet_idx = sensor_names.find_bodies(sensor, feet_body_names)[0]
     planted = (torch.norm(sensor.data.net_forces_w[:, feet_idx], dim=-1) > contact_threshold).float().mean(dim=1)
     pose_err = torch.sum(torch.square(asset.data.joint_pos - asset.data.default_joint_pos), dim=1)
     default_pose = torch.exp(-pose_err / pose_scale)
