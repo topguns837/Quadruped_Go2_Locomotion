@@ -86,6 +86,7 @@ class TerrainReference:
         self.edge = tr.edge_map(ground, up(col_edge), RES)
         self.col_flat = col_flat
         self.offsets = tr.patch_offsets(**PATCH).to(self.device)
+        self.hm_offsets = tr.patch_offsets(*tr.HEIGHTMAP_SHAPE).to(self.device)  # the critic's heightmap window
         self._plane_step = -1
         self._plane = None
 

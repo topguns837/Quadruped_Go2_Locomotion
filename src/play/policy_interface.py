@@ -394,8 +394,15 @@ def checkpoint_dims(checkpoint: str) -> tuple[int, int] | None:
     return int(state["actor.0.weight"].shape[1]), int(state["critic.0.weight"].shape[1])
 
 
+def _built_dims(obs_dims: dict, obs_groups: dict) -> tuple[int, int]:
+    return tuple(sum(obs_dims[g][0] for g in obs_groups[k]) for k in ("policy", "critic"))
+
+
 def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | None:
-    """A one-line explanation when the environment's observation sizes do not fit the network, else None.
+    """A one-line explanation when the environment's actor input does not fit the network, else None.
+
+    A critic of another width is NOT an error here: play and evaluation never use the critic (a terrain-trained model's critic
+    also reads a heightmap), so :func:`critic_differs` lets the caller load the actor alone.
 
     Args:
         obs_dims: ``observation_manager.group_obs_dim`` of the created environment.
@@ -404,13 +411,31 @@ def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | 
     expected = checkpoint_dims(checkpoint)
     if expected is None:
         return None
-    built = tuple(sum(obs_dims[g][0] for g in obs_groups[k]) for k in ("policy", "critic"))
-    if built == expected:
+    built = _built_dims(obs_dims, obs_groups)
+    if built[0] == expected[0]:
         return None
     return (
         f"{checkpoint} expects {expected[0]} actor / {expected[1]} critic inputs, but the environment builds"
         f" {built[0]} / {built[1]}. Is params/env.yaml beside the checkpoint, and does an override change the inputs?"
     )
+
+
+def critic_differs(checkpoint: str, obs_dims: dict, obs_groups: dict) -> bool:
+    """True when the checkpoint's critic input width is not what the environment builds (see :func:`dimension_error`)."""
+    expected = checkpoint_dims(checkpoint)
+    return expected is not None and _built_dims(obs_dims, obs_groups)[1] != expected[1]
+
+
+def load_actor_only(runner, path: str) -> None:
+    """Load a checkpoint's weights except the critic (and its normaliser). Fails on any actor shape mismatch."""
+    import torch
+
+    state = torch.load(path, weights_only=False, map_location="cpu")["model_state_dict"]
+    kept = {k: v for k, v in state.items() if not k.startswith("critic")}
+    result = runner.alg.policy.load_state_dict(kept, strict=False)
+    missing = [k for k in getattr(result, "missing_keys", []) if not k.startswith("critic")]
+    if missing:
+        raise RuntimeError(f"checkpoint {path} lacks weights the policy needs: {missing}")
 
 
 def exit_with_error(message: str) -> None:

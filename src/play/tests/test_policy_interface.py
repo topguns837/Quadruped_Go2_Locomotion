@@ -288,6 +288,60 @@ class SizeCheckTests(unittest.TestCase):
         for number in ("47", "50", "288", "306"):
             self.assertIn(number, message)
 
+    def test_a_different_critic_alone_is_not_an_error_because_play_never_uses_it(self):
+        groups = {"policy": ["policy"], "critic": ["critic"]}
+        dims = {"policy": (47,), "critic": (306,)}
+        self.assertIsNone(self.check(dims, groups))
+        original = pi.checkpoint_dims
+        pi.checkpoint_dims = lambda path: (47, 50)
+        try:
+            self.assertTrue(pi.critic_differs("model_1.pt", dims, groups))
+            self.assertFalse(pi.critic_differs("model_1.pt", {"policy": (47,), "critic": (50,)}, groups))
+        finally:
+            pi.checkpoint_dims = original
+
+    def test_a_wrong_actor_is_still_an_error_whatever_the_critic(self):
+        groups = {"policy": ["policy"], "critic": ["critic"]}
+        message = self.check({"policy": (288,), "critic": (50,)}, groups)
+        self.assertIn("288", message)
+
+
+@unittest.skipIf(torch is None, "torch not available on this interpreter")
+class ActorOnlyLoadTests(unittest.TestCase):
+    def test_loads_the_actor_and_noise_but_not_the_critic(self):
+        class Policy(torch.nn.Module):
+            def __init__(self, critic_in):
+                super().__init__()
+                self.actor = torch.nn.Linear(4, 2)
+                self.critic = torch.nn.Linear(critic_in, 1)
+                self.log_std = torch.nn.Parameter(torch.zeros(2))
+
+        saved = Policy(9)  # trained with a critic that read 9 inputs
+        torch.nn.init.constant_(saved.actor.weight, 0.5)
+        saved.log_std.data += 0.7
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "model_1.pt")
+            torch.save({"model_state_dict": saved.state_dict()}, path)
+            runner = types.SimpleNamespace(alg=types.SimpleNamespace(policy=Policy(5)))  # play builds a 5-input critic
+            pi.load_actor_only(runner, path)
+            policy = runner.alg.policy
+            self.assertTrue(torch.equal(policy.actor.weight, saved.actor.weight))
+            self.assertTrue(torch.equal(policy.log_std, saved.log_std))
+            self.assertEqual(tuple(policy.critic.weight.shape), (1, 5))
+
+    def test_a_wrong_actor_width_still_fails(self):
+        class Policy(torch.nn.Module):
+            def __init__(self, actor_in):
+                super().__init__()
+                self.actor = torch.nn.Linear(actor_in, 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "model_1.pt")
+            torch.save({"model_state_dict": Policy(4).state_dict()}, path)
+            runner = types.SimpleNamespace(alg=types.SimpleNamespace(policy=Policy(6)))
+            with self.assertRaises(RuntimeError):
+                pi.load_actor_only(runner, path)
+
 
 class ImportBeforeIsaacSimTests(unittest.TestCase):
     """play.py and eval import these modules BEFORE Isaac Sim starts. Nothing beyond the standard library may be loaded

@@ -160,5 +160,58 @@ class Stumble(unittest.TestCase):
         self.assertEqual(float(tr.stumble(self._hist([3.0, 0.0, 0.1]))[0]), 0.0)
 
 
+@unittest.skipIf(torch is None, "torch not available on this interpreter")
+class Heightmap(unittest.TestCase):
+    N = 400  # 20 m map, origin at (-10, -10)
+
+    def _map(self, step_x=None, step_h=0.5):
+        hm = torch.zeros(self.N, self.N)
+        if step_x is not None:  # ground rises by step_h for world x >= step_x
+            hm[int((step_x + 10) / RES):, :] = step_h
+        return hm
+
+    def _scan(self, hm, yaw, base_z=0.337, xy=(0.0, 0.0)):
+        origin = torch.tensor([-10.0, -10.0])
+        offs = tr.patch_offsets(*tr.HEIGHTMAP_SHAPE)
+        pts = tr.rotate_offsets(offs, torch.tensor([yaw])) + torch.tensor([xy])[:, None, :]
+        g = tr.lookup_height(hm, origin, RES, pts)
+        return tr.heightmap_values(g, torch.tensor([base_z])).reshape(17, 11)  # (ahead, across)
+
+    def test_width_is_187_and_flat_ground_at_stance_height_is_zero(self):
+        v = self._scan(self._map(), 0.0)
+        self.assertEqual(v.numel(), 187)
+        self.assertTrue(torch.equal(v, torch.zeros(17, 11)))
+
+    def test_step_ahead_shows_in_the_front_rows_when_facing_it(self):
+        v = self._scan(self._map(step_x=0.45), 0.0)  # points are 0.1 m apart from -0.8 to 0.8 ahead
+        self.assertEqual(float(v[:13].abs().max()), 0.0)  # x <= 0.4: still level
+        self.assertTrue(bool((v[13:] > 2.4).all()))  # x >= 0.5: 0.5 m * scale 5 = 2.5 (clipped at 5)
+
+    def test_step_to_the_world_x_side_follows_the_yaw(self):
+        hm = self._map(step_x=0.45)
+        left = self._scan(hm, math.pi / 2)  # facing +y: the step (at +x) is on the robot's RIGHT
+        self.assertTrue(bool((left[:, 0] > 2.4).all()) and float(left[:, 1:].abs().max()) == 0.0)  # only the right-most column
+        back = self._scan(hm, math.pi)  # facing -x: the step is behind
+        self.assertTrue(bool((back[:4] > 2.4).all()) and float(back[4:].abs().max()) == 0.0)
+
+    def test_clipping_scale_and_outside_the_map(self):
+        g = torch.tensor([[0.0, 0.1, -0.1, 3.0, -3.0]])
+        v = tr.heightmap_values(g, torch.tensor([0.337]))
+        for got, want in zip(v.tolist()[0], [0.0, 0.5, -0.5, 5.0, -5.0]):
+            self.assertAlmostEqual(got, want, places=5)
+
+    def test_higher_base_reads_as_lower_ground(self):
+        g = torch.zeros(1, 3)
+        v = tr.heightmap_values(g, torch.tensor([0.437]))
+        self.assertAlmostEqual(float(v[0, 0]), -0.5, places=5)
+
+    def test_foot_clearance_values(self):
+        c = tr.foot_clearance_values(torch.tensor([[0.022, 0.122, 0.022 - 0.7, 0.7]]))
+        self.assertAlmostEqual(float(c[0, 0]), 0.0, places=5)
+        self.assertAlmostEqual(float(c[0, 1]), 0.5, places=5)
+        self.assertAlmostEqual(float(c[0, 2]), -2.5, places=5)  # clipped at -0.5 m
+        self.assertAlmostEqual(float(c[0, 3]), 2.5, places=5)
+
+
 if __name__ == "__main__":
     unittest.main()

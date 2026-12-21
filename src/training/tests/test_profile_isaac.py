@@ -235,6 +235,20 @@ def test_obs_widths_match_the_checkpoint(profile_name, checkpoint, actor, critic
     assert result["checkpoint_actor_in"] == actor and result["checkpoint_critic_in"] == critic, result
 
 
+def test_the_critic_may_read_the_terrain_group_and_the_actor_does_not():
+    """Step 7: `agent.obs_groups.critic=[critic,terrain]` widens only the critic, by 187 heights + 4 contacts + 4 clearances."""
+    cmd = [
+        sys.executable, os.path.join(TRAINING, "check_profile.py"), "--profile", "obs_stacking_with_height",
+        "--task", "Quadruped-Locomotion-Go2-Rough", "agent.obs_groups.critic=[critic,terrain]",
+    ]
+    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in done.stdout.splitlines() if ln.startswith("{")]
+    assert lines, f"check_profile printed no result:\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}"
+    result = json.loads(lines[-1])
+    assert done.returncode == 0, result
+    assert (result["policy_obs"], result["critic_obs"]) == (288, 306 + 195), result
+
+
 def test_a_wrong_architecture_is_reported_before_training():
     """The failure that started this: iter4's 47-input checkpoint against a 6-frame environment."""
     cmd = [

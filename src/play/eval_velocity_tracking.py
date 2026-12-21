@@ -389,7 +389,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     print(f"[INFO] Loading checkpoint: {resume_path}")
     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
-    runner.load(resume_path)
+    if policy_interface.critic_differs(
+        resume_path, env.unwrapped.observation_manager.group_obs_dim, agent_cfg.to_dict()["obs_groups"]
+    ):
+        print("[INFO]: the checkpoint's critic reads other inputs than this environment builds; loading the actor only")
+        policy_interface.load_actor_only(runner, resume_path)
+    else:
+        runner.load(resume_path)
     policy = runner.get_inference_policy(device=env.unwrapped.device)
     try:
         policy_nn = runner.alg.policy

@@ -26,7 +26,7 @@ src/
       robot_cfg.py          # Go2 + arm actuators (kp/kd), USD asset
       agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters
       mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ...
-                            #   Rough task only: terrain_reference.py (height tables) terrain_relative.py + terrain_curriculum_math.py (torch maths) terrain_rewards.py
+                            #   Rough task only: terrain_reference.py (height tables) terrain_relative.py + terrain_curriculum_math.py (torch maths) terrain_rewards.py terrain_observations.py (critic-only `terrain` group: heightmap, foot contacts/clearances; critic reads it via `agent.obs_groups.critic=[critic,terrain]`)
       terrains/             # terrain.yaml (THE terrain mix: types on/off, weights, difficulty, limits), height_fields.py (shapes, numpy only),
                             #   terrain_config.py (loader), terrain_cfg.py (Isaac Lab grid), flat.yaml; tasks ...-Go2-Rough[-Play] in rough_env_cfg.py
       resources/            # USD assets
@@ -212,3 +212,4 @@ The pitch/lean command extension in `mdp/commands.py` adds components [3] (pitch
 ## Git updates
 
 - Git adds / commits and pushes are only to be implemented after any code changes are tested and confirmed
+- Do not add Claude's name to commits (no `Co-Authored-By` trailer or similar) unless the user asks for it

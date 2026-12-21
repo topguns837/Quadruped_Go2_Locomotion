@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
@@ -65,7 +67,23 @@ def apply_ground_rewards(env_cfg):
             },
         )
     env_cfg.scene.contact_forces.history_length = CONTACT_HISTORY
+    if getattr(env_cfg.observations, "terrain", None) is None:
+        env_cfg.observations.terrain = TerrainObsCfg()
     return env_cfg
+
+
+@configclass
+class TerrainObsCfg(ObsGroup):
+    """Critic-only terrain group: 187 heightmap values, 4 foot contacts, 4 foot clearances. The critic reads it only when a
+    profile lists it (``agent.obs_groups.critic: [critic, terrain]``); the actor never does."""
+
+    heightmap = ObsTerm(func=mdp.terrain_heightmap, params={"show_markers": False})
+    foot_contact = ObsTerm(func=mdp.foot_contacts, params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
+    foot_clearance = ObsTerm(func=mdp.foot_clearances, params={"asset_cfg": SceneEntityCfg("robot", body_names=FEET)})
+
+    def __post_init__(self):
+        self.concatenate_terms = True
+        self.enable_corruption = False
 
 
 SPAWN_MARGIN_M = 0.35

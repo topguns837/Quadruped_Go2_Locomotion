@@ -308,12 +308,22 @@ def _check_override_path(path: str, src: str, dotted: str) -> None:
         )
 
 
+def _phase_constant_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, Any]:
+    """What every phase must share: the architecture, plus which observation groups the critic reads (its input width is in
+    the checkpoint). The critic's groups are not part of :func:`arch_overrides`: play and sim2sim never use the critic."""
+    constant = arch_overrides(profile, phase_idx)
+    constant.update(
+        {k: v for k, v in effective_overrides(profile, phase_idx).items() if k.startswith("agent.obs_groups.")}
+    )
+    return constant
+
+
 def _check_architecture_is_constant(path: str, profile: TrainingProfile) -> None:
     """Phases chain by resume from the previous phase's checkpoint, so every phase must have the same network input and
     actuator model as the first; one that differs would load weights of the wrong shape or train at other gains."""
-    first = arch_overrides(profile, 0)
+    first = _phase_constant_overrides(profile, 0)
     for i in range(1, len(profile.phases)):
-        arch = arch_overrides(profile, i)
+        arch = _phase_constant_overrides(profile, i)
         if arch != first:
             diff = sorted(k for k in set(first) | set(arch) if first.get(k) != arch.get(k))
             raise ProfileError(

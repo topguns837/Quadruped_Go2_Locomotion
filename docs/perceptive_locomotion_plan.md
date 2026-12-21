@@ -563,6 +563,10 @@ Camera finding while doing this: the ray-cast depth camera honours the measured 
 - Curriculum: `terrain_levels_progress` (up at >=80% of the commanded distance covered along the command, down on a fall or <50%, unchanged when standing), robots start on rows 0..`start_row` (3); off-flat command limits (backward/sideways 0.3 m/s, pitch/lean x0.3) are built but OFF (`commands.limit_off_flat`), to be switched on later; `terrain.yaml` `curriculum:` has `enabled` and `start_row`; each run writes `params/terrain.yaml`.
 - Checked: host `test_terrain_relative.py` (16), `test_terrain_curriculum.py` (13), `test_terrain_config.py`; Isaac `test_terrain_isaac.py` 13, vision 18, `profile-isaac-resolution` 22; a 50-iteration, 512-robot smoke run with finite rewards and per-type levels logged. Not done: speed check at 2048 robots, and the logged `actual_height/pitch/lean` are still world-relative.
 
+**Speed at 2048 robots (2026-12-18, RTX A4500, last 20 of 25 iterations, collection + learning).** Flat task 7.29 s/iteration, 6.2 GB; Rough, blind critic 8.10 s (+11%), 6.8 GB;
+Rough with the heightmap critic 7.98 s, 6.8 GB (the `terrain` group is computed whichever critic reads it, so B costs the same as A). The +11% over the flat task misses the 5% target; I did not
+split it into the bigger collision mesh, the ground-relative rewards and the height tables. Worth a profile before long runs.
+
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**
 2. `terrain.yaml` and its loader (types on/off, weights, difficulty slices, limits), the grid, the Rough task, memory and speed measurement at 2048 robots.
@@ -769,18 +773,20 @@ pinned height 0.337, raw joint_vel noise 1.5, kp40/kd0.8.
   - flat-ground tracking within 5% of iter4 (`run_sim2sim_eval.sh --profile`);
   - success and tracking per difficulty bin recorded with `eval_terrain.py` (§6). This is the **blind baseline**.
 
-#### B: privileged critic with a terrain map
-- **Critic inputs:** the 50 proprio inputs, plus a **yaw-aligned local heightmap** (17×11 points, 1.6×1.0 m at 0.1 m, measured
-  relative to the base), foot contact states (4) and foot clearances (4).
-- **Heightmap encoder:** a small CNN, `critic_terrain_encoder: cnn`. The plain MLP option, `mlp`, is the fallback if the CNN
-  slows value learning.
-- **Warm start:** iter4/A critic weights go into the 50 proprio columns, the new columns start at zero, and the actor is
-  untouched.
-- **Teacher variant:** the same config with `actor_privileged: true` adds the heightmap to the **actor** too, initialised from
-  zero-padded columns.
-  - It is trained only if the gate in C fires, and then serves as the teacher for distillation.
-  - It never goes to hardware.
-- **Gate:** at least as good as A on rough bins, and value loss converges faster.
+#### B: privileged critic with a terrain map (built 2026-12-18, not yet trained)
+- **Critic inputs:** the critic's own 306 (6-frame stack) plus a separate observation group `terrain` (195 values, never read by the actor):
+  - a **yaw-aligned local heightmap**, 17 x 11 points, 1.6 x 1.0 m at 0.1 m, from the terrain table (`mdp/terrain_reference.py`), not a ray-caster; value = `(ground + 0.337 - base height)`
+    clipped to +-1 m, times 5 (0 = ground where a normal stance expects it; a 10 cm step reads 0.5). No observation normaliser is active in any saved model, so the scale matters;
+  - 4 foot contact flags (force over 1 N) and 4 foot clearances (sole height above the highest ground within 7 cm, clipped to +-0.5 m, times 5).
+- **Switch:** one profile line, `agent.obs_groups.critic: [critic, terrain]`. Without it the critic stays blind, which is Train A, so A and B differ by that line only.
+  The critic's groups must be the same in every phase (`train_profile.py`), and `check_profile.py` sums them.
+- **Encoder:** the 187 points go straight into the critic MLP (what legged_gym and Isaac Lab do); a small CNN (`critic_terrain_encoder: cnn`) is added only if B's value loss
+  does not beat A's. Changed from the earlier plan (CNN first).
+- **Play and evaluation** load the actor only when the checkpoint's critic is wider than the environment's (`policy_interface.load_actor_only`); a wrong actor width is still an error.
+- **See it:** `env.observations.terrain.heightmap.params.show_markers=True` in play draws robot 0's points (blue lower, green level, red higher).
+- **Warm start (later):** iter4/A critic weights go into the proprio columns, the new columns start at zero, and the actor is untouched.
+- **Teacher variant (later):** the same config with `actor_privileged: true` adds the heightmap to the **actor** too, initialised from zero-padded columns. It is trained only if the gate in C fires, serves as the teacher for distillation and never goes to hardware.
+- **Gate:** at least as good as A on rough bins, and value loss converges faster (paired runs, same seed and length).
 
 #### C: actor sees depth
 - **Model:** the depth encoder + GRU + iter4 MLP from §5, warm-started from B, with the critic from B.

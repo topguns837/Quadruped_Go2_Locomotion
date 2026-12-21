@@ -437,6 +437,23 @@ class ArchitectureIsFixedAcrossPhases(unittest.TestCase):
         tp.load_profile(self._profile(["env.observations.policy.history_length: 1",
                                        "env.observations.critic.history_length: 1"]))
 
+    def test_a_phase_that_changes_what_the_critic_reads_is_rejected(self):
+        """The critic's input width is part of the checkpoint, so every phase must read the same observation groups."""
+        with self.assertRaises(tp.ProfileError) as cm:
+            tp.load_profile(self._profile(["agent.obs_groups.critic: [critic, terrain]"]))
+        self.assertIn("obs_groups", str(cm.exception))
+
+    def test_the_critic_groups_may_be_set_for_every_phase_and_are_not_forwarded_to_play(self):
+        path = write_yaml(
+            "experiment_name: e\nrun_dir: r\n"
+            "overrides:\n  agent.obs_groups.critic: [critic, terrain]\n  env.observations.policy.history_length: 1\n"
+            "  env.observations.critic.history_length: 1\n"
+            "phases:\n  - {name: a, iterations: 10, batched: false}\n  - {name: b, iterations: 10, batched: false}\n"
+        )
+        profile = tp.load_profile(path)
+        self.assertIn("agent.obs_groups.critic=[critic,terrain]", tp.format_overrides(tp.effective_overrides(profile, 0)))
+        self.assertNotIn("agent.obs_groups.critic", tp.arch_overrides(profile, 0))  # play and sim2sim never use the critic
+
 
 class EffectiveOverrides(unittest.TestCase):
     """The merged Hydra overrides a phase runs with: what build_batched_command emits and what the Isaac tests apply."""

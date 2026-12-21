@@ -59,6 +59,9 @@ from .terrain_rewards import (  # noqa: F401
     foot_edge,
 )
 
+# Critic-only terrain observations (Rough task, see mdp/terrain_observations.py)
+from .terrain_observations import terrain_heightmap, foot_contacts, foot_clearances  # noqa: F401
+
 # Safety-net termination for non-finite (NaN/Inf) simulation state
 from .terminations import invalid_state  # noqa: F401
 

@@ -33,6 +33,7 @@ def main() -> int:
     parser.add_argument("--profile", required=True, help="profile name (src/training/profiles/<name>.yaml) or a path")
     parser.add_argument("--phase", type=int, default=None, help="1-based phase whose overrides to use (default: the last)")
     parser.add_argument("--checkpoint", default=None, help="model_N.pt whose input widths must match the observations")
+    parser.add_argument("--task", default=None, help="gym task to build instead of the profile's (e.g. its Rough variant)")
     parser.add_argument("--num_envs", type=int, default=4)
     parser.add_argument("overrides", nargs="*", help="extra Hydra key=value overrides, applied after the profile's")
     args = parser.parse_args()
@@ -51,12 +52,14 @@ def main() -> int:
         import torch
         from profile_resolve import resolve_cfgs
 
-        env_cfg, _ = resolve_cfgs(profile.task, overrides)
+        task = args.task or profile.task
+        env_cfg, agent_cfg = resolve_cfgs(task, overrides)
         env_cfg.scene.num_envs = args.num_envs
-        env = gym.make(profile.task, cfg=env_cfg)
+        env = gym.make(task, cfg=env_cfg)
         dims = env.unwrapped.observation_manager.group_obs_dim
-        result["policy_obs"] = int(dims["policy"][0])
-        result["critic_obs"] = int(dims["critic"][0])
+        groups = agent_cfg.to_dict()["obs_groups"]  # the critic may read several groups (e.g. critic + terrain)
+        result["policy_obs"] = sum(int(dims[g][0]) for g in groups["policy"])
+        result["critic_obs"] = sum(int(dims[g][0]) for g in groups["critic"])
         env.close()
         result["ok"] = True
         if args.checkpoint:

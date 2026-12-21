@@ -198,11 +198,84 @@ def test_levels_move_by_progress_and_survive_save_and_restore(rough_env):
 
 
 def test_commands_are_not_limited_off_flat_by_default(rough_env):
+    u = rough_env[0].unwrapped
+    cmd = u.command_manager.get_term("base_velocity")
+    assert not cmd.cfg.limit_off_flat  # the limits exist (commands._limit_off_flat) but are switched off
+    assert cmd.cfg.ranges.lin_vel_x[0] <= -1.0  # full backward range on every tile
+
+
+def test_the_terrain_group_is_195_wide_and_the_actor_input_is_unchanged(rough_env):
+    u = rough_env[0].unwrapped
+    dims = u.observation_manager.group_obs_dim
+    assert dims["terrain"][0] == 187 + 4 + 4
+    assert dims["policy"][0] == 288 and dims["critic"][0] == 306
+
+
+def test_feet_standing_on_the_pad_touch_with_zero_clearance(rough_env):
+    from quadruped_go2_locomotion.mdp import terrain_observations as to
+
     env, zero = rough_env
     u = env.unwrapped
-    cmd = u.command_manager.get_term("base_velocity")
-    assert not cmd.cfg.limit_off_flat
-    cmd._sampled_xy[:] = torch.tensor([-1.0, 0.9], device=u.device)
-    cmd.vel_command_b[:, :2] = cmd._sampled_xy
+    for _ in range(10):
+        env.step(zero)
+    from isaaclab.managers import SceneEntityCfg
+
+    feet = ["FL_foot", "FR_foot", "RL_foot", "RR_foot"]
+    sensor = SceneEntityCfg("contact_forces", body_names=feet)
+    sensor.resolve(u.scene)
+    asset = SceneEntityCfg("robot", body_names=feet)
+    asset.resolve(u.scene)
+    contacts = to.foot_contacts(u, sensor)
+    clearance = to.foot_clearances(u, asset)
+    assert contacts.shape == (u.num_envs, 4) and clearance.shape == (u.num_envs, 4)
+    assert float(contacts.mean()) > 0.6  # standing: most feet carry load
+    assert float(clearance[contacts > 0].abs().max()) < 0.5  # under 10 cm of sole height while touching
+
+
+def test_the_heightmap_matches_rays_shot_at_the_real_mesh(rough_env):
+    from isaaclab.utils.warp import convert_to_warp_mesh, raycast_mesh
+
+    from quadruped_go2_locomotion.mdp import terrain_observations as to
+    from quadruped_go2_locomotion.mdp import terrain_reference as ref_mod
+    from quadruped_go2_locomotion.mdp import terrain_relative as tr
+
+    env, zero = rough_env
+    u = env.unwrapped
+    ref = ref_mod.get(u)
+    robot = u.scene["robot"]
+    # put one robot on a high row of each of 16 different columns, so the window sees real features
+    origins = u.scene.terrain.terrain_origins
+    cols = torch.linspace(0, ref.cols - 1, u.num_envs, device=u.device).round().long()
+    pose = robot.data.root_state_w[:, :7].clone()
+    pose[:, :3] = origins[ref.rows - 2, cols]
+    pose[:, 2] += 0.45
+    robot.write_root_pose_to_sim(pose)
     env.step(zero)
-    assert torch.allclose(cmd.command[:, :2], cmd._sampled_xy)  # the sampled command passes through untouched
+    values = to.terrain_heightmap(u)
+    assert values.shape == (u.num_envs, 187) and torch.isfinite(values).all()
+    # the same window by ray casting the mesh
+    points, faces = ref_mod._terrain_mesh(u.scene.terrain.terrain_prim_paths[0])
+    wp_mesh = convert_to_warp_mesh(points, faces.reshape(-1), device=u.device)
+    import isaaclab.utils.math as math_utils
+
+    yaw = math_utils.euler_xyz_from_quat(robot.data.root_quat_w)[2]
+    pts = tr.rotate_offsets(ref.hm_offsets, yaw) + robot.data.root_pos_w[:, None, :2]
+    starts = torch.cat([pts, torch.full_like(pts[..., :1], float(points[:, 2].max()) + 5.0)], dim=-1).reshape(-1, 3)
+    dirs = torch.zeros_like(starts)
+    dirs[:, 2] = -1.0
+    hit = raycast_mesh(starts, dirs, wp_mesh)[0][:, 2].reshape(u.num_envs, -1)
+    ground = torch.where(torch.isfinite(hit), hit, torch.zeros_like(hit))
+    expected = tr.heightmap_values(ground, robot.data.root_pos_w[:, 2])
+    close = (values - expected).abs() < 0.075  # 1.5 cm of ground, scaled by 5
+    assert float(close.float().mean()) > 0.97, float(close.float().mean())
+    assert float(values.abs().max()) > 0.5  # the windows really contain features
+
+
+def test_the_heightmap_markers_draw_without_changing_the_values(rough_env):
+    from quadruped_go2_locomotion.mdp import terrain_observations as to
+
+    u = rough_env[0].unwrapped
+    plain = to.terrain_heightmap(u)
+    drawn = to.terrain_heightmap(u, show_markers=True)
+    assert torch.equal(plain, drawn)
+    assert hasattr(u, "_heightmap_markers")

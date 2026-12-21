@@ -20,6 +20,14 @@ import torch
 MAX_TILT = 0.4
 """Largest ground tilt (rad) the reference follows; a 0.30 slope is 0.29 rad, a step face is far above this."""
 
+HEIGHTMAP_SHAPE = (1.6, 1.0, 17, 11)
+"""Critic heightmap window: length ahead (m), width across (m), points ahead, points across (0.1 m apart, 187 in all)."""
+HEIGHTMAP_SCALE = 5.0
+HEIGHTMAP_CLIP_M = 1.0
+CLEARANCE_CLIP_M = 0.5
+STANCE_HEIGHT_M = 0.337
+FOOT_RADIUS_M = 0.022
+
 EDGE_JUMP_M = 0.025
 """Height difference between neighbouring 5 cm cells above which the pair is a sharp edge (a 0.30 slope gives 0.015)."""
 
@@ -108,6 +116,26 @@ def edge_map(ground: torch.Tensor, allowed: torch.Tensor, res: float) -> torch.T
     grown[:, 1:] |= jump[:, :-1]
     grown[:, :-1] |= jump[:, 1:]
     return grown & allowed
+
+
+def heightmap_values(
+    ground_z: torch.Tensor, base_z: torch.Tensor, stance_height: float = STANCE_HEIGHT_M,
+    scale: float = HEIGHTMAP_SCALE, clip_m: float = HEIGHTMAP_CLIP_M,
+) -> torch.Tensor:
+    """Critic heightmap values (N, P): ground height at each point relative to where a normally standing robot has it.
+
+    ``ground_z`` (N, P) is the ground height at the window points and ``base_z`` (N,) the base height. 0 means the ground is
+    where a stance-height robot expects it, positive is higher ground (a 10 cm step reads 0.5), clipped to +-``clip_m`` and
+    multiplied by ``scale`` so the values are the size of the other critic inputs (no observation normaliser is active).
+    """
+    return ((ground_z + stance_height - base_z[:, None]).clamp(-clip_m, clip_m)) * scale
+
+
+def foot_clearance_values(
+    foot_height: torch.Tensor, radius: float = FOOT_RADIUS_M, clip_m: float = CLEARANCE_CLIP_M, scale: float = HEIGHTMAP_SCALE
+) -> torch.Tensor:
+    """Critic foot clearance (N, F): sole height above the nearby ground (centre height minus the foot radius), clipped and scaled."""
+    return (foot_height - radius).clamp(-clip_m, clip_m) * scale
 
 
 def edge_contact_count(
