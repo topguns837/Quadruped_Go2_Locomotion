@@ -823,6 +823,35 @@ class RunSettings(unittest.TestCase):
         self.assertEqual((args.num_phases, args.rendering_mode, args.livestream), (1, "balanced", 2))
 
 
+class ProbeSetting(unittest.TestCase):
+    """`probe: {every: N}` turns the network probe (src/training/network_probe.py) on; absent = off and nothing is emitted."""
+
+    BASE = RunSettings.BASE
+
+    def _argv(self, extra="", **cli):
+        extra = extra.replace("\n", "\n        ")
+        prof = tp.load_profile(write_yaml(self.BASE.format(extra=extra)))
+        return tp.build_batched_command(prof, 0, **cli)
+
+    def test_off_by_default_emits_nothing(self):
+        self.assertFalse([a for a in self._argv() if a.startswith("--probe_every")])
+
+    def test_the_profile_key_reaches_the_command(self):
+        self.assertIn("--probe_every=25", self._argv("probe: {every: 25}"))
+
+    def test_cli_beats_profile(self):
+        self.assertIn("--probe_every=5", self._argv("probe: {every: 25}", cli_probe_every=5))
+        self.assertIn("--probe_every=5", self._argv(cli_probe_every=5))
+
+    def test_invalid_values_rejected(self):
+        for extra in ("probe: {every: 0}", "probe: {every: x}", "probe: {interval: 5}", "probe: 25", "probe: {}"):
+            with self.assertRaises(tp.ProfileError, msg=extra):
+                tp.load_profile(write_yaml(self.BASE.format(extra=extra)))
+
+    def test_cli_flag_parses(self):
+        self.assertEqual(tp.parse_cli(["--profile", "x", "--probe_every", "10"]).probe_every, 10)
+
+
 class ShippedProfilesDryRun(unittest.TestCase):
     """The shipped example profile assembles one command per phase without launching anything."""
 

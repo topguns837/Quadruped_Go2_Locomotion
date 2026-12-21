@@ -426,6 +426,27 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
     timeout: 300
 
+  - id: network-probe
+    group: env
+    description: the training network probe (gradients before clipping, update ratios, dead units, per-input usage) changes nothing it measures (bit-identical weights with it on or off, for the MLP and the depth CNN+GRU actor-critic), writes the TensorBoard tags, files and Netron ONNX, and the profile `probe:` key reaches the command
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/training/tests/test_network_probe.py src/training/tests/test_train_profile.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: network-viewer
+    group: env
+    description: the network viewer draws the block and neuron diagrams, gradient and usage plots from probe files for both the MLP and the CNN+GRU actor-critic, with missing fields and no snapshot yet
+    cmd: "MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/common/tests/test_network_viewer.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: network-snapshot
+    group: env
+    description: network_snapshot.py writes a static view (no training run) from a checkpoint or an untrained policy, structure and weights only, and the viewer renders it
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/training/tests/test_network_snapshot.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
   - id: terrain-eval
     group: env
     gpu: true

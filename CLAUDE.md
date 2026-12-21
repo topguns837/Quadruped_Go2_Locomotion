@@ -36,6 +36,8 @@ src/
   training/                 # HOW a policy is trained
     train.sh (THE entry point: reads profiles/<name>.yaml; top-level num_phases = number of entries under phases:)
     train_profile.py train_batched.sh train.py (worker) train_mem_guard.sh cleanup_old_runs.py
+    network_probe.py (opt-in, read-only: --probe_every N or a profile's `probe: {every: N}` records per-layer gradients, update ratios, per-input usage to TensorBoard Probe/* and <run>/probe/, incl. actor.onnx/critic.onnx for netron)
+    network_snapshot.py (no training run needed: `--checkpoint model_N.pt` or `--profile NAME` writes a static view to logs/network_views/<name>, structure + weights only; open it with common/network_viewer.py --logdir)
     check_profile.py (pre-flight: profile -> real env cfg -> obs widths vs a checkpoint) profile_resolve.py
     profiles/               # training recipes (--profile <name>)      tests/
   play/                     # run/evaluate a policy in Isaac Sim: play.py eval_velocity_tracking.py verify_obs_stacking.py
@@ -46,7 +48,7 @@ src/
     configs/safety_profiles.yaml   # session caution levels (--safety_profile <name>)
     wireless/ tools/ tests/
   healthcheck/              # repo health check: ./healthcheck.sh runs run.py in a throwaway *_testing container (profiles/, cases.yaml, coverage)
-  common/                   # shared by 2+ stages: cli_args.py live_dashboard.py manual_command_slider.py; depth camera: sensors/d435_front.yaml
+  common/                   # shared by 2+ stages: cli_args.py live_dashboard.py network_viewer.py (reads <run>/probe/: diagram coloured by gradients, block/neuron toggle, input usage) manual_command_slider.py; depth camera: sensors/d435_front.yaml
                             #   (THE camera description), sensor_config.py, depth_math.py (+ _torch twin: D435 noise/speckle/dead areas/rate/latency), depth_fit.py, camera_feed.py + camera_viewer.py (live window)
 models/                     # curated, committed policies (SUMMARY.md each)
 logs/rsl_rl/<experiment>/   # training runs (gitignored); logs/hydra/ = Hydra per-launch dirs

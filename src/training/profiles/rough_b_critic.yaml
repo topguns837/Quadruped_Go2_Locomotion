@@ -35,6 +35,11 @@ dashboard: true                       # run the live dashboard (writes a PNG eve
 viewer: true                          # open a feh window on that PNG (needs DISPLAY + feh; else skipped)
 dashboard_output: /tmp/dashboard.png  # PNG the dashboard writes and feh shows
 
+# Network probe (src/training/network_probe.py, read-only): every 25 iterations it records per-layer gradients, update ratios and
+# per-input usage to TensorBoard (Probe/*) and <run>/probe/. Measured at 2048 envs on Rough: ~0.07 s extra per probed iteration
+# (3.4 s), i.e. ~0.1% at every 25. Watch: python3 src/common/network_viewer.py --logdir logs/rsl_rl/<experiment_name>/<run_dir>
+probe: {every: 25}
+
 # Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
 overrides:
   # --- network input and actuator model: what makes this the 288-input, kp50/kd1.0 policy ---

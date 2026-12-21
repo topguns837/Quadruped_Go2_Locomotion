@@ -33,6 +33,10 @@ parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy 
 parser.add_argument(
     "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
 )
+parser.add_argument(
+    "--probe_every", type=int, default=0,
+    help="Record the network probe (gradients, input usage; src/training/network_probe.py) every N iterations. 0 = off.",
+)
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
@@ -236,6 +240,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         torch.save(get_curriculum_state(env), re.sub(r"model_(\d+)\.pt$", r"curriculum_\1.pt", path))
 
     runner.save = _save_with_curriculum
+
+    # Network probe (read-only, off by default): per-layer gradients and input usage to TensorBoard and <run>/probe/.
+    if args_cli.probe_every > 0:
+        try:
+            import network_probe
+
+            network_probe.NetworkProbe(
+                runner, network_probe.layout_from_env(env), os.path.join(log_dir, "probe"), args_cli.probe_every
+            ).attach()
+            print(f"[INFO]: Network probe on, every {args_cli.probe_every} iterations -> {os.path.join(log_dir, 'probe')}")
+        except Exception as exc:  # noqa: BLE001 -- a diagnostic must never stop a training run
+            print(f"[WARN]: Network probe not started ({type(exc).__name__}: {exc}); training continues without it.")
 
     # load the checkpoint
     if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":

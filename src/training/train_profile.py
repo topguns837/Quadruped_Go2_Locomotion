@@ -58,7 +58,7 @@ _PHASE_KEYS = {"name", "iterations", "batched", "batch_iterations", "num_envs", 
 _TOPLEVEL_KEYS = {
     "experiment_name", "run_dir", "task", "num_envs", "seed", "dashboard", "viewer", "dashboard_output",
     "headless", "rendering_mode", "livestream", "max_fails",
-    "overrides", "num_phases", "phases", "perception",
+    "overrides", "num_phases", "phases", "perception", "probe",
 }
 RENDERING_MODES = ("performance", "balanced", "quality")
 LIVESTREAM_MODES = (1, 2)
@@ -133,6 +133,8 @@ class TrainingProfile:
     rendering_mode: str | None = None
     livestream: int | None = None
     max_fails: int | None = None
+    # `probe: {every: N}`: record the network probe (src/training/network_probe.py) every N iterations. None = off.
+    probe_every: int | None = None
     overrides: dict[str, Any] = field(default_factory=dict)  # applied to every phase (phase wins on conflict)
     # The `perception:` block expanded into env.depth.* overrides (sensor file + backend). Empty = a blind run.
     perception: dict[str, Any] = field(default_factory=dict)
@@ -202,6 +204,7 @@ def load_profile(path: str, sensor: str | None = None, depth_backend: str | None
         rendering_mode=_opt_choice(path, "rendering_mode", raw.get("rendering_mode"), RENDERING_MODES),
         livestream=_opt_choice(path, "livestream", raw.get("livestream"), LIVESTREAM_MODES),
         max_fails=_opt_positive_int(path, "max_fails", raw.get("max_fails")),
+        probe_every=_parse_probe(path, raw.get("probe")),
         overrides=raw.get("overrides") or {},
         num_phases=int(num_phases),
         phases=phases,
@@ -441,6 +444,7 @@ def build_batched_command(
     cli_headless: bool | None = None,
     cli_rendering_mode: str | None = None,
     cli_livestream: int | None = None,
+    cli_probe_every: int | None = None,
 ) -> list[str]:
     """Assemble the train_batched.sh argv for one phase.
 
@@ -480,6 +484,9 @@ def build_batched_command(
         argv += ["--livestream", str(livestream)]
     if profile.max_fails is not None:
         argv += ["--max_fails", str(profile.max_fails)]
+    probe_every = _first_not_none(cli_probe_every, profile.probe_every)
+    if probe_every:  # None or 0 = off; train_batched.sh hands it on to train.py
+        argv += [f"--probe_every={probe_every}"]
     # Live graphs: CLI > profile. train_batched.sh restarts the dashboard each batch; with it off there is nothing
     # for a viewer or an output path to do, so those flags are only emitted while the dashboard is on.
     dashboard = _first_not_none(cli_dashboard, profile.dashboard)
@@ -526,6 +533,15 @@ def _opt_positive_int(path: str, field_name: str, v: Any) -> int | None:
     if not _is_int(v) or v < 1:
         raise ProfileError(f"{path}: {field_name} must be a positive integer (got {v!r})")
     return int(v)
+
+
+def _parse_probe(path: str, block: Any) -> int | None:
+    """The ``probe:`` block -> its ``every`` (None when the block is absent)."""
+    if block is None:
+        return None
+    if not isinstance(block, dict) or set(block) != {"every"}:
+        raise ProfileError(f"{path}: 'probe' must be a mapping with exactly one key, 'every' (e.g. probe: {{every: 25}})")
+    return _opt_positive_int(path, "probe.every", block["every"])
 
 
 def _opt_choice(path: str, field_name: str, v: Any, choices: tuple) -> Any:
@@ -601,6 +617,8 @@ def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dashboard_output", type=str, default=None, help="Override the profile's dashboard PNG path.")
     parser.add_argument("--rendering_mode", choices=RENDERING_MODES, default=None,
                         help="Isaac Sim rendering mode; overrides the profile's `rendering_mode`.")
+    parser.add_argument("--probe_every", type=int, default=None,
+                        help="Record the network probe every N iterations (0 = off); overrides the profile's `probe`.")
     parser.add_argument("--livestream", type=int, choices=LIVESTREAM_MODES, default=None,
                         help="Isaac Sim livestream (1 or 2); overrides the profile's `livestream`.")
     parser.add_argument("--gui", action="store_true",
@@ -655,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
             cli_dashboard=args.dashboard, cli_viewer=args.viewer, cli_dashboard_output=args.dashboard_output,
             cli_headless=False if args.gui else None,
             cli_rendering_mode=args.rendering_mode, cli_livestream=args.livestream,
+            cli_probe_every=args.probe_every,
         )
         print(f"\n=== phase {i + 1}/{n}: {profile.phases[i].name} ===")
         print(" ".join(cmd))
