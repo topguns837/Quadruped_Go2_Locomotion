@@ -300,3 +300,52 @@ def test_foot_positions_from_link_poses_equal_isaac_labs_com_poses(rough_env):
     # the foot COM offsets never move (only the base COM is randomised), so the cached ones stay valid
     live = asset.data.body_com_pos_b[:, ids]
     assert torch.allclose(foot_pose.com_offsets_b(asset, ids), live, atol=1e-6)
+
+
+def test_logged_pose_metrics_are_ground_relative_on_the_rough_task_only(rough_env):
+    """actual_height/pitch/lean are measured from the ground plane on Rough; the flat task keeps world values."""
+    from isaaclab.utils.math import euler_xyz_from_quat, quat_from_euler_xyz
+    from quadruped_go2_locomotion.mdp import terrain_reference as ref_mod
+    from quadruped_go2_locomotion.mdp import terrain_relative as tr
+    from quadruped_go2_locomotion.env_cfg import QuadrupedLocomotionEnvCfg
+
+    assert QuadrupedLocomotionEnvCfg().commands.base_velocity.ground_relative_metrics is False
+    env, zero = rough_env
+    u = env.unwrapped
+    term = u.command_manager.get_term("base_velocity")
+    assert term.cfg.ground_relative_metrics is True
+    robot = u.scene["robot"]
+    ref = ref_mod.get(u)
+    # standing on the spawn pad (flat): relative and world values agree
+    env.step(zero)
+    h, p, _ = term._pose_metrics()
+    world_p = euler_xyz_from_quat(robot.data.root_quat_w)[1]
+    assert torch.allclose(h, robot.data.root_pos_w[:, 2] - ref.plane(u, robot.data.root_pos_w[:, :2], torch.zeros_like(h))[0], atol=1e-4)
+    assert float((p - world_p).abs().max()) < 0.05
+    # a robot lying level with a slope: world pitch is the slope, ground-relative pitch ~ 0
+    mix = tc.load(tc.DEFAULT_PATH)
+    col = next(i for i, c in enumerate(mix.columns) if c.shape == "smooth_slope")
+    ox, oy, _ = u.scene.terrain.terrain_origins[mix.rows - 1, col].tolist()
+    cand = torch.tensor([[ox + dx, oy + dy] for dx in np.arange(-3.5, 3.6, 0.5) for dy in (-2.0, 0.0, 2.0)], device=u.device)
+    xy = torch.zeros(u.num_envs, 2, device=u.device)
+    best, best_pitch = None, 0.0
+    for k in range(0, cand.shape[0], u.num_envs):
+        chunk = cand[k : k + u.num_envs]
+        xy[: chunk.shape[0]] = chunk
+        ref._plane_step = -1
+        z0, sx, sy, _ = ref.plane(u, xy, torch.zeros(u.num_envs, device=u.device))
+        gp, _ = tr.ground_pitch_roll(sx, sy)
+        for i in range(chunk.shape[0]):
+            if abs(float(gp[i])) > abs(best_pitch):
+                best, best_pitch = (chunk[i].clone(), float(z0[i])), float(gp[i])
+    assert abs(best_pitch) > 0.1, "no slope found on the hardest smooth_slope tile"
+    pose = robot.data.root_state_w[:, :7].clone()
+    pose[:, :2] = best[0]
+    pose[:, 2] = best[1] + 0.337
+    pose[:, 3:7] = quat_from_euler_xyz(torch.zeros(1, device=u.device), torch.tensor([best_pitch], device=u.device), torch.zeros(1, device=u.device))
+    robot.write_root_pose_to_sim(pose)
+    ref._plane_step = -1
+    h, p, _ = term._pose_metrics()
+    world_p = euler_xyz_from_quat(robot.data.root_quat_w)[1]
+    assert abs(float(world_p[0])) > 0.1
+    assert abs(float(p[0])) < 0.05 and abs(float(h[0]) - 0.337) < 0.05

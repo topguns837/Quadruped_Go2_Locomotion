@@ -405,6 +405,28 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error']}
     timeout: 900
 
+  - id: terrain-scoring
+    group: env
+    description: the per-terrain scoring credits each step to the tile under the robot, applies the 80%-of-commanded-distance success rule, counts falls on the tile where they happen and reports unvisited cells as missing
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/play/tests/test_terrain_scoring.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: reward-lookups
+    group: env
+    description: the cached contact-sensor body names and the foot centre-of-mass positions computed from link poses (the two speed fixes) read the slow PhysX values once and give the same numbers
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_sensor_names.py src/env/tests/test_foot_pose.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: terrain-eval
+    group: env
+    gpu: true
+    description: eval_terrain.py runs the fixed course with the committed obs-stacking model, fills every requested terrain-type and row cell, and the flat start is solved
+    cmd: "RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/play/tests/test_eval_terrain_isaac.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error']}
+    timeout: 1200
+
   - id: perception-isaac
     group: env
     gpu: true

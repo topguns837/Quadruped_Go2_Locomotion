@@ -25,7 +25,7 @@ src/
       env_cfg.py            # Main env config (scene, observations, rewards, events, curriculum, terminations)
       robot_cfg.py          # Go2 + arm actuators (kp/kd), USD asset
       agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters
-      mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ...
+      mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ... sensor_names.py foot_pose.py (read the slow PhysX body names / COM offsets once; reward terms must use them, not sensor.body_names or body_com_pose_w, which cost ~200 ms of a 250 ms step)
                             #   Rough task only: terrain_reference.py (height tables) terrain_relative.py + terrain_curriculum_math.py (torch maths) terrain_rewards.py terrain_observations.py (critic-only `terrain` group: heightmap, foot contacts/clearances; critic reads it via `agent.obs_groups.critic=[critic,terrain]`)
       terrains/             # terrain.yaml (THE terrain mix: types on/off, weights, difficulty, limits), height_fields.py (shapes, numpy only),
                             #   terrain_config.py (loader), terrain_cfg.py (Isaac Lab grid), flat.yaml; tasks ...-Go2-Rough[-Play] in rough_env_cfg.py
@@ -38,6 +38,7 @@ src/
     check_profile.py (pre-flight: profile -> real env cfg -> obs widths vs a checkpoint) profile_resolve.py
     profiles/               # training recipes (--profile <name>)      tests/
   play/                     # run/evaluate a policy in Isaac Sim: play.py eval_velocity_tracking.py verify_obs_stacking.py
+                            #   eval_terrain.py (score a policy per terrain type x difficulty row on a fixed course; scoring rules in terrain_scoring.py, numpy only)
   sim2sim/                  # MuJoCo runner for exported policies (see src/sim2sim/README.md)
   deploy/                   # real-robot deployment over unitree_sdk2py (README.md, Checklist.md)
     profiles/               # per-policy recipes incl. observation stack depth (--deploy_profile <name>)

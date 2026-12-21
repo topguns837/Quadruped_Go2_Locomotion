@@ -229,13 +229,25 @@ class UniformVelocityCommandWithPitch(UniformVelocityCommand):
         self.metrics["actual_lin_vel_x"] += self.robot.data.root_lin_vel_b[:, 0] / max_command_step
         self.metrics["actual_lin_vel_y"] += self.robot.data.root_lin_vel_b[:, 1] / max_command_step
         self.metrics["actual_ang_vel_z"] += self.robot.data.root_ang_vel_b[:, 2] / max_command_step
-        self.metrics["actual_height"] += self.robot.data.root_pos_w[:, 2] / max_command_step
-        # Same pitch/lean extraction track_pitch_exp/track_lean_exp use in rewards.py -- euler_xyz_from_quat
-        # returns (lean, pitch, yaw); each call only keeps the component it needs.
-        _, current_pitch, _ = math_utils.euler_xyz_from_quat(self.robot.data.root_quat_w)
-        current_lean, _, _ = math_utils.euler_xyz_from_quat(self.robot.data.root_quat_w)
+        height, current_pitch, current_lean = self._pose_metrics()
+        self.metrics["actual_height"] += height / max_command_step
         self.metrics["actual_pitch"] += current_pitch / max_command_step
         self.metrics["actual_lean"] += current_lean / max_command_step
+
+    def _pose_metrics(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(base height, pitch, lean) as logged. World values, or measured from the ground plane under the base when
+        ``cfg.ground_relative_metrics`` is set (Rough task), the same reference the ground rewards use: on a slope a
+        robot lying level with it reads pitch ~0 and the height above the surface, not above z = 0."""
+        pos = self.robot.data.root_pos_w
+        roll, pitch, yaw = math_utils.euler_xyz_from_quat(self.robot.data.root_quat_w)
+        if not self.cfg.ground_relative_metrics:
+            return pos[:, 2], pitch, roll
+        from . import terrain_reference as tref
+        from . import terrain_relative as tr
+
+        z0, sx, sy, _ = tref.get(self._env).plane(self._env, pos[:, :2], yaw)
+        ground_pitch, ground_roll = tr.ground_pitch_roll(sx, sy)
+        return tr.height_above_plane(pos[:, 2], z0, sx, sy), pitch - ground_pitch, roll - ground_roll
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         super()._set_debug_vis_impl(debug_vis)
@@ -347,6 +359,10 @@ class UniformVelocityCommandCfgWithPitch(_UVCCfg):
     low_speed_max: float = 0.3
     """Half-width (m/s) of the low-speed band when rel_low_speed_envs > 0: lin_vel_x and lin_vel_y are each
     resampled ~ U(-low_speed_max, low_speed_max) for the selected envs."""
+
+    ground_relative_metrics: bool = False
+    """Log actual_height / actual_pitch / actual_lean relative to the ground plane under the base instead of the world
+    frame (Rough task; the flat task keeps world values, which are the same there)."""
 
     limit_off_flat: bool = False
     """Rough task, training: on non-flat tiles cap backward and sideways speed (``off_flat_max_back``, ``off_flat_max_side``)

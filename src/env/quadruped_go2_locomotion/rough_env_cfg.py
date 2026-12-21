@@ -67,6 +67,7 @@ def apply_ground_rewards(env_cfg):
             },
         )
     env_cfg.scene.contact_forces.history_length = CONTACT_HISTORY
+    env_cfg.commands.base_velocity.ground_relative_metrics = True
     if getattr(env_cfg.observations, "terrain", None) is None:
         env_cfg.observations.terrain = TerrainObsCfg()
     return env_cfg

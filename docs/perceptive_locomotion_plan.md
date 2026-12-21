@@ -564,7 +564,7 @@ Camera finding while doing this: the ray-cast depth camera honours the measured 
 - Checked: host `test_terrain_relative.py` (16), `test_terrain_curriculum.py` (13), `test_terrain_config.py`; Isaac `test_terrain_isaac.py` 13, vision 18, `profile-isaac-resolution` 22; a 50-iteration, 512-robot smoke run with finite rewards and per-type levels logged. Not done: speed check at 2048 robots, and the logged `actual_height/pitch/lean` are still world-relative.
 
 **Speed at 2048 robots (2026-12-18, RTX A4500, last 20 of 25 iterations, collection + learning).** Flat task 7.29 s/iteration, 6.2 GB; Rough, blind critic 8.10 s (+11%), 6.8 GB;
-Rough with the heightmap critic 7.98 s, 6.8 GB (the `terrain` group is computed whichever critic reads it, so B costs the same as A). The +11% over the flat task misses the 5% target; The +11% over the flat task misses the 5% target.
+Rough with the heightmap critic 7.98 s, 6.8 GB (the `terrain` group is computed whichever critic reads it, so B costs the same as A). The +11% over the flat task misses the 5% target.
 
 **Profile (2026-12-21, 2048 robots, per `env.step`, zero-ish actions).** The Rough extra was small (+12 ms of 245); the real cost was in both tasks: three foot reward terms (`foot_lift_exp`,
 `foot_sliding_exp`, `stand_still_default_pose`) took ~186 of ~245 ms because every call read `ContactSensor.body_names`, which asks the PhysX view for all prim paths (~34 ms per read,
@@ -573,6 +573,23 @@ i.e. ~2.9x faster and no Rough penalty. Second fix: `foot_lift_exp` still cost ~
 `mdp/foot_pose.py` reads the foot offsets once per asset and computes `link_pos + rotate(link_quat, offset)` (the only COM randomisation is on the base; call `foot_pose.forget(asset)` if a
 future event moves a foot COM). Used by `foot_lift_exp`, `foot_swing_clearance`, `foot_height_above_ground` and `foot_edge`; an Isaac test checks it equals `body_com_pose_w` to 1e-4 through resets.
 Rough: `foot_lift` 11.8 -> 1.3 ms, step 83.7 -> 74.7 ms (total from 257 ms: 3.4x).
+
+**Terrain baseline (2026-12-21): the two committed policies on the Rough terrain, no terrain training.** Scored by `src/play/eval_terrain.py` (scoring rules in `src/play/terrain_scoring.py`):
+20 terrain columns x rows 0, 2, 5, 7, 9 x 2 robots at each tile centre, seed 0; scripted command 6 s forward at 0.6 m/s, 4 s turn at 0.8 rad/s, 4 s stand; every step is credited to the tile under the
+robot. A visit succeeds if the robot did not fall and covered at least 80% of the distance commanded on that tile. `realistic` = pushes, force kicks and action latency at full strength (start-up parameter
+randomisation not applied). Tables and CSVs: `logs/perception_check/terrain_baseline/` (gitignored).
+
+| Model | Condition | Success, all | Falls | Success, rows 0 and 2 | Success, rows 5-9 |
+|---|---|---|---|---|---|
+| obs_stacking_with_height (288) | clean | 52% | 48% | 82% | 31% |
+| obs_stacking_with_height (288) | realistic | 48% | 50% | 75% | 29% |
+| iter4_realistic (47) | clean | 45% | 20% | 69% | 29% |
+| iter4_realistic (47) | realistic | 47% | 22% | 75% | 28% |
+
+By type (obs-stacking, clean): flat, hills_valleys and smooth slopes 100% on every row; steps up and down 100% on row 0 and 0% from row 2; gaps 100% on row 0 and 0-50% above; blocks_kerbs 100% to row 2 and 0% from row 5;
+rough slopes, rough two-scale and rough hills 0% from row 5. iter4 gives the same picture but fails differently: it mostly stalls instead of falling (20% falls vs 48%).
+**Gate result: passed.** Both blind policies are perfect on flat ground and the smooth terrain and fail on steps, gaps, blocks and rough ground from row 2-5 up, so the terrain is hard enough to need
+perception (and not so hard that nothing passes: row 0 of every type is solved). Unknown until trained: how many of the hard rows a blind policy can learn, which is what Train A will show.
 
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**
