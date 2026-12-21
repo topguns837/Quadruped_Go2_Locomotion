@@ -5,7 +5,12 @@
 
 from isaaclab.utils import configclass
 
-from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg
+from isaaclab_rl.rsl_rl import (
+    RslRlOnPolicyRunnerCfg,
+    RslRlPpoActorCriticCfg,
+    RslRlPpoActorCriticRecurrentCfg,
+    RslRlPpoAlgorithmCfg,
+)
 
 
 @configclass
@@ -43,4 +48,41 @@ class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
         lam=0.95,
         desired_kl=0.01,
         max_grad_norm=1.0,
+    )
+
+
+@configclass
+class RslRlPpoActorCriticDepthCfg(RslRlPpoActorCriticRecurrentCfg):
+    """``ActorCriticDepthRecurrent`` (``agents/actor_critic_depth.py``): the actor reads a depth image through a CNN, then a GRU."""
+
+    class_name: str = "ActorCriticDepthRecurrent"
+    depth_group: str = "depth"
+    """Observation group holding the flattened image; it must also be listed in ``obs_groups["policy"]``."""
+    depth_h: int = 60
+    depth_w: int = 106
+    """Image size; must equal ``env.depth.image`` (checked when the env is built)."""
+    depth_latent: int = 32
+    depth_channels: list[int] = [16, 32, 32]
+    depth_near: float = 0.28
+    depth_far: float = 2.0
+    """Sensor range in metres; the encoder scales depth by ``depth_far``."""
+
+
+@configclass
+class PPORunnerVisionCfg(PPORunnerCfg):
+    """Train C: the actor sees depth (CNN + GRU), the critic keeps Train B's privileged terrain group."""
+
+    experiment_name = "go2_rough_c_vision"
+    obs_groups = {"policy": ["policy", "depth"], "critic": ["critic", "terrain"]}
+    policy = RslRlPpoActorCriticDepthCfg(
+        init_noise_std=1.0,
+        noise_std_type="log",
+        actor_obs_normalization=False,  # A and B resolve these to unset (off); C matches so only the critic input and the depth differ
+        critic_obs_normalization=False,
+        actor_hidden_dims=[256, 512, 128],
+        critic_hidden_dims=[256, 512, 128],
+        activation="elu",
+        rnn_type="gru",
+        rnn_hidden_dim=256,
+        rnn_num_layers=1,
     )

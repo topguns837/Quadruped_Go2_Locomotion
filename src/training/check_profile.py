@@ -58,14 +58,33 @@ def main() -> int:
         env = gym.make(task, cfg=env_cfg)
         dims = env.unwrapped.observation_manager.group_obs_dim
         groups = agent_cfg.to_dict()["obs_groups"]  # the critic may read several groups (e.g. critic + terrain)
-        result["policy_obs"] = sum(int(dims[g][0]) for g in groups["policy"])
+        policy_cfg = agent_cfg.to_dict()["policy"]
+        depth_group = policy_cfg.get("depth_group") if policy_cfg.get("class_name") == "ActorCriticDepthRecurrent" else None
+        if depth_group:
+            # The depth actor sees proprioception + the CNN's latent, not the pixels (agents/actor_critic_depth.py).
+            pixels = int(dims[depth_group][0])
+            result["depth_pixels"] = pixels
+            if pixels != policy_cfg["depth_h"] * policy_cfg["depth_w"]:
+                raise ValueError(
+                    f"the depth group has {pixels} pixels per env but the policy expects "
+                    f"{policy_cfg['depth_h']}x{policy_cfg['depth_w']} (agent.policy.depth_h/depth_w vs env.depth.image)"
+                )
+            proprio = sum(int(dims[g][0]) for g in groups["policy"] if g != depth_group)
+            result["policy_obs"] = proprio + int(policy_cfg["depth_latent"])
+        else:
+            result["policy_obs"] = sum(int(dims[g][0]) for g in groups["policy"])
         result["critic_obs"] = sum(int(dims[g][0]) for g in groups["critic"])
         env.close()
         result["ok"] = True
         if args.checkpoint:
             state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model_state_dict"]
-            result["checkpoint_actor_in"] = int(state["actor.0.weight"].shape[1])
-            result["checkpoint_critic_in"] = int(state["critic.0.weight"].shape[1])
+            # a recurrent policy's first layer is the RNN's input, not the MLP's
+            def first(side: str):
+                rnn = f"memory_{side}.rnn.weight_ih_l0"
+                return state[rnn] if rnn in state else state["actor.0.weight" if side == "a" else "critic.0.weight"]
+
+            result["checkpoint_actor_in"] = int(first("a").shape[1])
+            result["checkpoint_critic_in"] = int(first("c").shape[1])
             result["ok"] = (result["policy_obs"], result["critic_obs"]) == (
                 result["checkpoint_actor_in"], result["checkpoint_critic_in"]
             )

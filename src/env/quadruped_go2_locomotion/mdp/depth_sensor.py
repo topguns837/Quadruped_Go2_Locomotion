@@ -154,3 +154,11 @@ class DepthImage(ManagerTermBase):
             clean, dropout_scale=self.dropout_scale, dead_mask=self._advance_patches(), **self._noise
         )
         return self._stream.step(noisy)
+
+
+class DepthImageFlat(DepthImage):
+    """:class:`DepthImage` with each env's image flattened to ``(num_envs, H*W)``, the 2D shape an observation group and
+    RSL-RL's rollout storage expect. The depth actor-critic (``agents/actor_critic_depth.py``) folds it back into an image."""
+
+    def __call__(self, env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg = SceneEntityCfg("depth_camera")) -> torch.Tensor:
+        return super().__call__(env, sensor_cfg).flatten(start_dim=1)

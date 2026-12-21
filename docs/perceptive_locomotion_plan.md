@@ -591,6 +591,18 @@ rough slopes, rough two-scale and rough hills 0% from row 5. iter4 gives the sam
 **Gate result: passed.** Both blind policies are perfect on flat ground and the smooth terrain and fail on steps, gaps, blocks and rough ground from row 2-5 up, so the terrain is hard enough to need
 perception (and not so hard that nothing passes: row 0 of every type is solved). Unknown until trained: how many of the hard rows a blind policy can learn, which is what Train A will show.
 
+### Train C network (built 2026-12-21, step 8, raw depth image)
+`rough_c_vision.yaml` (Rough-Vision task, `perception:` block): the **actor** reads the D435-realistic depth image, the **critic** keeps B's privileged `[critic, terrain]` (501) and is dropped at deploy.
+```
+actor : depth 106x60 --CNN(2ch: depth/far + has-reading mask)--> 32-d latent (+) 288 stacked proprio --GRU(256)--> MLP [256,512,128] --> 12 actions
+critic: [critic, terrain] 501 --GRU(256)--> MLP [256,512,128] --> value
+```
+- `agents/actor_critic_depth.py`: `DepthEncoder` and `ActorCriticDepthRecurrent` (subclass of RSL-RL's `ActorCriticRecurrent`; stepping, the update's masked batch mode and hidden-state reset are inherited). `register_with_runner()` puts the class where RSL-RL's `eval(class_name)` finds it (called by `train.py`; play, eval and export will need the same call).
+- `mdp.DepthImageFlat` and the `depth` observation group (`vision_env_cfg.DepthObsCfg`, one frame, flat 6360 values, added by `finalize_cfg`). `PPORunnerVisionCfg` / `RslRlPpoActorCriticDepthCfg` in `agents/rsl_rl_ppo_cfg.py`; the Vision tasks use them.
+- Normalisation is off for both actor proprio and critic, as in A and B (they resolve the flags to unset), so only the critic input and the depth differ between A, B and C. Image size is checked three times: config vs sensor in the constructor and in `check_profile.py`, and the width guard in `test_profile_isaac.py` (actor 288+32, critic 501).
+- Tests: `test_actor_critic_depth.py` (16, CPU), the depth group in `test_vision_env_isaac.py`, profile guards; a 3-iteration smoke run trained with finite losses (GRU(320,256) actor, GRU(501,256) critic). Memory note: the rollout buffer keeps 6360 floats per env per step for the image.
+- **Starts from random weights.** Not done yet, by choice: **warm start from pre-trained weights (new task)**. Options, in order of cost: (1) seed the actor MLP and the critic from Train B's checkpoint (the critic is identical in shape; the actor MLP's first layer takes the GRU output, so the GRU is initialised to pass the proprio through and the depth latent starts at zero influence), then compare against the from-scratch run on rough ground; (2) the same from iter4 (the plan's "iter4 MLP with zeroed new inputs", gate: iteration-0 actions equal the parent's); (3) a pre-trained image encoder (`defm_resnet18`, `defm_effnet_b0`) as the step 9 comparison. Needs the `warm_start` profile key (step 5) first.
+
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**
 2. `terrain.yaml` and its loader (types on/off, weights, difficulty slices, limits), the grid, the Rough task, memory and speed measurement at 2048 robots.

@@ -18,10 +18,14 @@ import sys
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnv
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import RayCasterCameraCfg, TiledCameraCfg
 from isaaclab.sensors.ray_caster.patterns import PinholeCameraPatternCfg
 from isaaclab.utils import configclass
 
+from . import mdp
 from .rough_env_cfg import QuadrupedLocomotionRoughEnvCfg, QuadrupedLocomotionRoughEnvCfg_PLAY, finalize_terrain
 from .mdp.camera_math import mount_quat
 
@@ -145,9 +149,25 @@ def build_camera_cfg(depth: DepthCfg) -> RayCasterCameraCfg | TiledCameraCfg:
     raise ValueError(f"env.depth.backend must be raycast or rtx (got {depth.backend!r})")
 
 
+@configclass
+class DepthObsCfg(ObsGroup):
+    """Actor-only ``depth`` group: the sensor image, flattened to ``H*W`` metres per env (0 = no reading). One frame, no history:
+    the actor's GRU carries what it saw. The D435 noise is inside the term, so group corruption stays off. The depth actor-critic
+    (``agents/actor_critic_depth.py``) is the only thing that reads it, via ``agent.obs_groups.policy: [policy, depth]``."""
+
+    depth = ObsTerm(func=mdp.DepthImageFlat, params={"sensor_cfg": SceneEntityCfg("depth_camera")})
+
+    def __post_init__(self):
+        self.concatenate_terms = True
+        self.enable_corruption = False
+
+
 def finalize_cfg(env_cfg):
-    """Derive the camera, and its model if shown, from ``env_cfg.depth``. Idempotent; returns ``env_cfg``."""
+    """Derive the camera, and its model if shown, from ``env_cfg.depth``, and add the ``depth`` observation group.
+    Idempotent; returns ``env_cfg``."""
     camera = build_camera_cfg(env_cfg.depth)
+    if getattr(env_cfg.observations, "depth", None) is None:
+        env_cfg.observations.depth = DepthObsCfg()
     env_cfg.scene.depth_camera = camera
     env_cfg.scene.depth_camera_model = None
     if env_cfg.depth.show_model:

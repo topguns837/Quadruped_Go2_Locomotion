@@ -130,6 +130,13 @@ def test_the_environment_builds_and_produces_a_depth_image():
         assert env.unwrapped.cfg.scene.depth_camera.offset.rot[2] == pytest.approx(math.sin(math.radians(15.0)))
         image = camera.data.output["distance_to_image_plane"]
         assert tuple(image.shape) == (2, 60, 106, 1)
+        # the depth actor reads group ``depth``: the flat image in metres (0 = no reading, never beyond the sensor's range).
+        # Checked here because a second gym.make in one process hangs Kit.
+        obs, _ = env.reset()
+        assert tuple(env.unwrapped.observation_manager.group_obs_dim["depth"]) == (60 * 106,)
+        depth = obs["depth"]
+        assert tuple(depth.shape) == (2, 60 * 106) and bool((depth >= 0).all()) and bool((depth <= 2.0 + 1e-4).all())
+        assert tuple(env.unwrapped.observation_manager.group_obs_dim["policy"]) == (288,)  # the blind group is unchanged
     finally:
         env.close()
 

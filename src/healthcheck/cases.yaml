@@ -419,6 +419,13 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
     timeout: 300
 
+  - id: depth-actor-critic
+    group: env
+    description: the Train C depth actor-critic (CNN encoder + GRU actor, privileged critic) has the right input widths, ignores nothing it should read, resets its memory per env, matches stepping in the update's batch mode, and the runner can find the class
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_actor_critic_depth.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
   - id: terrain-eval
     group: env
     gpu: true

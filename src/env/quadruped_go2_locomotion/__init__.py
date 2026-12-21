@@ -52,6 +52,6 @@ for _suffix, _cfg in (("", "QuadrupedLocomotionVisionEnvCfg"), ("-Play", "Quadru
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": f"{__name__}.vision_env_cfg:{_cfg}",
-            "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerCfg",
+            "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerVisionCfg",
         },
     )

@@ -235,6 +235,33 @@ def test_obs_widths_match_the_checkpoint(profile_name, checkpoint, actor, critic
     assert result["checkpoint_actor_in"] == actor and result["checkpoint_critic_in"] == critic, result
 
 
+@pytest.mark.parametrize("profile_name,critic", [("rough_a", 306), ("rough_b_critic", 501)])
+def test_rough_profiles_differ_only_in_the_critic_width(profile_name, critic):
+    """Train A (blind critic, 306) and Train B (heightmap critic, 501) share the 288-input actor."""
+    cmd = [
+        sys.executable, os.path.join(TRAINING, "check_profile.py"), "--profile", profile_name,
+        "--task", "Quadruped-Locomotion-Go2-Rough",
+    ]
+    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in done.stdout.splitlines() if ln.startswith("{")]
+    assert lines, f"check_profile printed no result:\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}"
+    result = json.loads(lines[-1])
+    assert done.returncode == 0, result
+    assert result["policy_obs"] == 288 and result["critic_obs"] == critic, result
+
+
+def test_the_depth_profile_gives_the_actor_proprio_plus_latent_and_the_critic_the_terrain_group():
+    """Train C: actor = 288 stacked proprio + the 32-d depth latent; 6360 = 106x60 pixels are encoded, not fed raw; critic 501 as in B."""
+    cmd = [sys.executable, os.path.join(TRAINING, "check_profile.py"), "--profile", "rough_c_vision"]
+    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in done.stdout.splitlines() if ln.startswith("{")]
+    assert lines, f"check_profile printed no result:\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}"
+    result = json.loads(lines[-1])
+    assert done.returncode == 0, result
+    assert result["depth_pixels"] == 106 * 60, result
+    assert result["policy_obs"] == 288 + 32 and result["critic_obs"] == 501, result
+
+
 def test_the_critic_may_read_the_terrain_group_and_the_actor_does_not():
     """Step 7: `agent.obs_groups.critic=[critic,terrain]` widens only the critic, by 187 heights + 4 contacts + 4 clearances."""
     cmd = [

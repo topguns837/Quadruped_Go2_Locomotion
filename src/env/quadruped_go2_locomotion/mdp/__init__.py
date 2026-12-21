@@ -69,7 +69,7 @@ from .terminations import invalid_state  # noqa: F401
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import terrain_out_of_bounds  # noqa: F401
 
 # The depth image as a D435 would give it (noise, holes, frame rate, latency)
-from .depth_sensor import DepthImage  # noqa: F401
+from .depth_sensor import DepthImage, DepthImageFlat  # noqa: F401
 
 # Per-step diagnostic file logging (see mdp/diagnostics.py)
 from .diagnostics import (

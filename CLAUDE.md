@@ -24,7 +24,8 @@ src/
       __init__.py           # Gym registration (Quadruped-Locomotion-Go2, ...-Play)
       env_cfg.py            # Main env config (scene, observations, rewards, events, curriculum, terminations)
       robot_cfg.py          # Go2 + arm actuators (kp/kd), USD asset
-      agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters
+      agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters (PPORunnerVisionCfg = Train C)
+      agents/actor_critic_depth.py  # Train C policy: depth CNN + GRU actor, privileged critic; register_with_runner() makes RSL-RL find it by name
       mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ... sensor_names.py foot_pose.py (read the slow PhysX body names / COM offsets once; reward terms must use them, not sensor.body_names or body_com_pose_w, which cost ~200 ms of a 250 ms step)
                             #   Rough task only: terrain_reference.py (height tables) terrain_relative.py + terrain_curriculum_math.py (torch maths) terrain_rewards.py terrain_observations.py (critic-only `terrain` group: heightmap, foot contacts/clearances; critic reads it via `agent.obs_groups.critic=[critic,terrain]`)
       terrains/             # terrain.yaml (THE terrain mix: types on/off, weights, difficulty, limits), height_fields.py (shapes, numpy only),
