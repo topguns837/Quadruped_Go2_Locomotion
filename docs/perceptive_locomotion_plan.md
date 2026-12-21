@@ -569,7 +569,10 @@ Rough with the heightmap critic 7.98 s, 6.8 GB (the `terrain` group is computed 
 **Profile (2026-12-21, 2048 robots, per `env.step`, zero-ish actions).** The Rough extra was small (+12 ms of 245); the real cost was in both tasks: three foot reward terms (`foot_lift_exp`,
 `foot_sliding_exp`, `stand_still_default_pose`) took ~186 of ~245 ms because every call read `ContactSensor.body_names`, which asks the PhysX view for all prim paths (~34 ms per read,
 5 reads per step). Fix: `mdp/sensor_names.py` reads the names once per sensor. Reward values are unchanged. After the fix: flat 85.1 ms/step, Rough 83.7 ms/step (rewards ~20 ms, physics ~50 ms),
-i.e. ~2.9x faster and no Rough penalty. Left: `foot_lift_exp` still ~12 ms (`body_com_pose_w` recomputes COM poses), a further ~10% of the step if someone wants it.
+i.e. ~2.9x faster and no Rough penalty. Second fix: `foot_lift_exp` still cost ~12 ms because `body_com_pose_w` re-reads every body's COM offset from PhysX (`get_coms`, a CPU round trip) each step.
+`mdp/foot_pose.py` reads the foot offsets once per asset and computes `link_pos + rotate(link_quat, offset)` (the only COM randomisation is on the base; call `foot_pose.forget(asset)` if a
+future event moves a foot COM). Used by `foot_lift_exp`, `foot_swing_clearance`, `foot_height_above_ground` and `foot_edge`; an Isaac test checks it equals `body_com_pose_w` to 1e-4 through resets.
+Rough: `foot_lift` 11.8 -> 1.3 ms, step 83.7 -> 74.7 ms (total from 257 ms: 3.4x).
 
 ### Order of work (tests first)
 1. Shapes and preview pictures (built 2026-12-18: `terrains/height_fields.py`, `tests/test_height_fields.py`, `tools/preview_terrain.py`, pictures in `logs/perception_check/terrain_preview/`); **you look at them before I go further.**

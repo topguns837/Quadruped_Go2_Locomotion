@@ -19,7 +19,7 @@ import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
 from isaaclab.managers import SceneEntityCfg
 
-from . import diagnostics
+from . import diagnostics, foot_pose
 from . import terrain_reference as tref
 from . import terrain_relative as tr
 from .height_command import adaptive_height_target
@@ -47,7 +47,7 @@ def _relax(flat: torch.Tensor, off_flat: float) -> torch.Tensor:
 def foot_height_above_ground(env: ManagerBasedRLEnv, asset: Articulation, feet_ids: list[int]) -> torch.Tensor:
     """Foot-centre height above the highest standable ground within ``FOOT_CLEARANCE_RADIUS_M`` (N, n_feet)."""
     ref = tref.get(env)
-    pos = asset.data.body_com_pose_w[:, feet_ids, :3]
+    pos = foot_pose.body_com_pos_w(asset, feet_ids)
     ground = tr.local_max_height(ref.surface, ref.origin, tref.RES, pos[..., :2], FOOT_CLEARANCE_RADIUS_M)
     return pos[..., 2] - ground
 
@@ -131,7 +131,7 @@ def foot_edge(
     asset: Articulation = env.scene[asset_cfg.name]
     sensor = env.scene.sensors[sensor_cfg.name]
     ref = tref.get(env)
-    pos = asset.data.body_com_pose_w[:, asset_cfg.body_ids, :2]
+    pos = foot_pose.body_com_pos_w(asset, asset_cfg.body_ids)[..., :2]
     on_edge = tr.lookup_height(ref.edge.float(), ref.origin, tref.RES, pos) > 0.5
     force = torch.linalg.norm(sensor.data.net_forces_w[:, sensor_cfg.body_ids, :], dim=-1)
     level = env.scene.terrain.terrain_levels

@@ -279,3 +279,24 @@ def test_the_heightmap_markers_draw_without_changing_the_values(rough_env):
     drawn = to.terrain_heightmap(u, show_markers=True)
     assert torch.equal(plain, drawn)
     assert hasattr(u, "_heightmap_markers")
+
+
+def test_foot_positions_from_link_poses_equal_isaac_labs_com_poses(rough_env):
+    """mdp/foot_pose.py skips the per-step get_coms read; it must give the same world position, also after resets."""
+    from quadruped_go2_locomotion.mdp import foot_pose
+
+    env, zero = rough_env
+    u = env.unwrapped
+    asset = u.scene["robot"]
+    ids = asset.find_bodies(["FL_foot", "FR_foot", "RL_foot", "RR_foot"])[0]
+    worst = 0.0
+    for step in range(40):
+        env.step(zero + 0.5 * torch.randn_like(zero))
+        if step % 8 == 7:
+            u._reset_idx(torch.arange(0, u.num_envs, 3, device=u.device))
+        ref = asset.data.body_com_pose_w[:, ids, :3]
+        worst = max(worst, float((foot_pose.body_com_pos_w(asset, ids) - ref).abs().max()))
+    assert worst < 1e-4
+    # the foot COM offsets never move (only the base COM is randomised), so the cached ones stay valid
+    live = asset.data.body_com_pos_b[:, ids]
+    assert torch.allclose(foot_pose.com_offsets_b(asset, ids), live, atol=1e-6)

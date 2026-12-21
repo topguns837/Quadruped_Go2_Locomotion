@@ -14,7 +14,7 @@ from isaaclab.envs.mdp import rewards as _stock
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.utils.math import wrap_to_pi
 
-from . import diagnostics, gait_math, sensor_names
+from . import diagnostics, foot_pose, gait_math, sensor_names
 from .height_command import adaptive_height_target
 
 if TYPE_CHECKING:
@@ -326,7 +326,7 @@ def foot_lift_exp(
 
     # --- foot heights in world frame ---
     # body_com_pose_w: (N, num_bodies, 7) → [:, :, 2] is z-height
-    foot_heights_w = asset.data.body_com_pose_w[:, feet_list, 2]  # (N, n_feet)
+    foot_heights_w = foot_pose.body_com_pos_w(asset, feet_list)[..., 2]  # (N, n_feet)
     if ground_relative:
         from .terrain_rewards import foot_height_above_ground
 
@@ -397,7 +397,7 @@ def foot_swing_clearance(
     vx = foot_vel_w[..., 0] - foot_radius * foot_vel_w[..., 4]
     vy = foot_vel_w[..., 1] + foot_radius * foot_vel_w[..., 3]
     speed = torch.sqrt(vx**2 + vy**2)
-    foot_z = asset.data.body_com_pose_w[:, feet_list, 2]
+    foot_z = foot_pose.body_com_pos_w(asset, feet_list)[..., 2]
     if ground_relative:
         from .terrain_rewards import foot_height_above_ground
 
