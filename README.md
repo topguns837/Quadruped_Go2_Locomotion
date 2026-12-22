@@ -410,6 +410,67 @@ A **wireless** setup (policy on the desktop, actions relayed through a Jetson on
 above; press Enter to run one, or edit it first. The commands are the `*_CMD` variables in
 [`docker/isaaclab-shell.sh`](docker/isaaclab-shell.sh).
 
+### 7. Look inside the network (visualiser)
+
+The visualiser draws the actor or the critic as a diagram, with every layer coloured by how strongly it is trained, so you
+can see what a run is learning and which inputs it uses. It has two data sources and two ways to show them.
+
+**Where the data comes from**
+
+| Source | What you get | How |
+|---|---|---|
+| A training run (the probe) | gradients, update ratios, dead units, input usage, saved every N iterations | profile key `probe: {every: 25}` (the `rough_*` and `rough_c_iter4` profiles have it on), or `--probe_every 25` on `train.py` |
+| A checkpoint, or a profile that has not run yet | structure and weights only (no gradients or input usage: they need observations) | `network_snapshot.py`, below |
+
+The probe is read-only and costs about 0.1% of a training iteration at every 25.
+
+**Live view while training.** Open it on the host (the Isaac container has no GUI toolkit for matplotlib). It reads the files the
+run writes, so you can open, close and reopen it while training continues:
+
+```bash
+python3 src/common/network_viewer.py --logdir logs/rsl_rl/<experiment_name>/<run_dir>
+# e.g. python3 src/common/network_viewer.py --logdir logs/rsl_rl/go2_rough_c_iter4/run_rough_c_iter4
+```
+
+In the window:
+- **block / neuron** (top left): block view draws one box per layer, neuron view draws sampled neurons, conv channels and GRU
+  hidden units as dots with their strongest connections.
+- **actor / critic**: which network to show.
+- **live** (tick box, bottom): follows the newest snapshot every few seconds. Dragging the **snapshot** slider to an older
+  iteration pauses it; tick **live** again to jump back to the newest. The title shows when the files were last checked.
+
+Colours are the gradient norm per layer (before clipping), so a layer that stays grey or very dark is not learning. The bars
+show weight norm and parameter count, and the heat map shows how much each input term (and each history frame) moves the
+action. The same numbers are in TensorBoard under `Probe/*` (`tensorboard --logdir logs/rsl_rl`).
+
+**Other modes**
+
+```bash
+# a PNG instead of a window (works anywhere, e.g. in the container; open it with feh), rewritten every --interval seconds
+python3 src/common/network_viewer.py --logdir <run> --output /tmp/net.png --interval 10
+python3 src/common/network_viewer.py --logdir <run> --output net.png --once          # write once and exit
+# start on the neuron view, the critic, or one iteration
+python3 src/common/network_viewer.py --logdir <run> --mode neuron --side critic --iteration 300
+```
+
+**A network without a training run** (structure and weights only). Run this in the container, then open the folder it prints
+with the viewer on the host:
+
+```bash
+# a trained model
+/workspace/isaaclab/_isaac_sim/python.sh src/training/network_snapshot.py --checkpoint models/<run>/model_N.pt
+# the untrained network a profile would train (starts Isaac headless for a few seconds; needs a free GPU)
+/workspace/isaaclab/isaaclab.sh -p src/training/network_snapshot.py --profile rough_c_iter4
+python3 src/common/network_viewer.py --logdir logs/network_views/<name>
+```
+
+A checkpoint needs the `params/agent.yaml` next to it to rebuild a depth policy; a plain MLP is inferred from the weights.
+Both modes also write `actor.onnx` and `critic.onnx` next to the data. Open them in [Netron](https://netron.app) for the exact
+operator graph. They are for looking at only, not a deploy export.
+
+The training run also has a reward dashboard (`/tmp/dashboard.png`, a fixed 3x3 of reward, episode length, terrain level,
+difficulty and velocity tracking) that `train.sh` opens in `feh`; `--no_dashboard` / `--no_viewer` turn it off.
+
 ### Configuration files
 
 | What you want to change | File |
@@ -435,7 +496,7 @@ it lives in `src/common/`.
 | `src/play/` | `play.py` (plus `eval_velocity_tracking.py` and `verify_obs_stacking.py`, see [`src/play/README.md`](src/play/README.md)) | watch/evaluate a policy in Isaac Sim |
 | `src/sim2sim/` | MuJoCo runner, random-command eval, `scenarios/` | cross-check a policy outside Isaac |
 | `src/deploy/` | Real-robot runner, `profiles/` (per-policy recipe), `configs/safety_profiles.yaml`, `wireless/` | run a policy on the Go2 |
-| `src/common/` | `cli_args.py`, `live_dashboard.py`, `manual_command_slider.py` | shared UI/CLI helpers |
+| `src/common/` | `cli_args.py`, `live_dashboard.py`, `network_viewer.py`, `manual_command_slider.py` | shared UI/CLI helpers (reward dashboard, network visualiser) |
 | `models/` | Curated policies, each with a `SUMMARY.md` | keep a finished policy |
 | `docker/`, `start.sh` | Container workflow | build/open the dev container |
 | `docs/` | Design notes; `docs/archive/` holds historical artifacts | read the reasoning behind changes |

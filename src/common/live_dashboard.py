@@ -92,6 +92,29 @@ PANELS = [
 ]
 
 
+def _panel(title: str) -> tuple:
+    return next(p for p in PANELS if p[0] == title)
+
+
+# The `training` layout: a fixed 3x3 grid, nine slots. Each slot is a list of alternatives; the first one that has data in the
+# run is shown, so a flat run (no terrain levels) gets a filled panel instead of an empty chart. No joint-angle panels.
+TRAINING_SLOTS = [
+    [_panel("Mean reward")],
+    [_panel("Mean episode length")],
+    [
+        ("Terrain level (mean)", [("Curriculum/terrain_levels/mean", "mean row")]),
+        ("Policy action noise (std)", [("Policy/mean_noise_std", "std")]),
+    ],
+    [("Domain-randomisation difficulty", [("Curriculum/difficulty", "difficulty")])],
+    [_panel("Linear vel x: commanded vs actual")],
+    [_panel("Linear vel y: commanded vs actual")],
+    [_panel("Angular vel z: commanded vs actual")],
+    [_panel("Velocity tracking error")],
+    [_panel("Pitch: commanded vs actual")],
+]
+LAYOUTS = ("all", "training")
+
+
 def resolve_logdir(path: str) -> str:
     """If `path` is an experiment root (holds timestamped run subdirs), return the most recently
     modified one that actually has an events file. Otherwise return `path` unchanged."""
@@ -118,7 +141,11 @@ class LiveDashboard:
         exclude_panels: set[str] | None = None,
         y_range_multiplier: float = 1.0,
         max_pixels: tuple[int, int] = (1850, 1000),
+        layout: str = "all",
     ):
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout must be one of {LAYOUTS} (got {layout!r})")
+        self.layout = layout
         self.logdir = logdir
         self.max_points = max_points
         self.y_range_multiplier = y_range_multiplier
@@ -129,7 +156,12 @@ class LiveDashboard:
         self.accumulator = EventAccumulator(logdir, size_guidance={"scalars": 0})
 
         exclude_panels = exclude_panels or set()
-        self.panels = [p for p in PANELS if p[0] not in exclude_panels]
+        if layout == "training":
+            self.slots = TRAINING_SLOTS
+            self.panels = [slot[0] for slot in self.slots]
+        else:
+            self.slots = None
+            self.panels = [p for p in PANELS if p[0] not in exclude_panels]
 
         # Grid sized to fit exactly however many panels remain after exclusion (e.g. 9 -> 3x3, 6 -> 3x2),
         # rather than a hardcoded 3x3 that leaves blank cells whenever panels are excluded. For the default
@@ -148,19 +180,34 @@ class LiveDashboard:
         self.lines: dict[str, dict[str, plt.Line2D]] = {}
 
         for ax, (title, tags) in zip(self.axes, self.panels):
-            ax.set_title(title, fontsize=10)
-            ax.set_xlabel("step")
-            self.lines[title] = {}
-            for tag, label in tags:
-                (line,) = ax.plot([], [], label=label)
-                self.lines[title][tag] = line
-            if len(tags) > 1:
-                ax.legend(fontsize=8)
+            self._setup_axis(ax, title, tags)
         self.fig.tight_layout()
+
+    def _setup_axis(self, ax, title: str, tags) -> None:
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel("step")
+        self.lines[title] = {}
+        for tag, label in tags:
+            (line,) = ax.plot([], [], label=label)
+            self.lines[title][tag] = line
+        if len(tags) > 1:
+            ax.legend(fontsize=8)
+
+    def _choose_alternatives(self, available: set) -> None:
+        """``training`` layout: per slot, show the first alternative that has data (the first one while nothing has data yet)."""
+        for i, slot in enumerate(self.slots):
+            chosen = next((p for p in slot if any(tag in available for tag, _ in p[1])), slot[0])
+            if chosen[0] != self.panels[i][0]:
+                self.lines.pop(self.panels[i][0], None)
+                self.panels[i] = chosen
+                self.axes[i].clear()
+                self._setup_axis(self.axes[i], *chosen)
 
     def _update(self, _frame):
         self.accumulator.Reload()
         available = set(self.accumulator.Tags().get("scalars", []))
+        if self.slots is not None:
+            self._choose_alternatives(available)
 
         for ax, (title, tags) in zip(self.axes, self.panels):
             changed = False
@@ -267,6 +314,14 @@ def main():
         "PANELS titles exactly). Default: show every panel that has data, same as before this flag existed.",
     )
     parser.add_argument(
+        "--layout",
+        choices=LAYOUTS,
+        default="all",
+        help="all: every panel in PANELS (joint-angle panels too; what deploy and play use). training: a fixed 3x3 grid for "
+        "a training run (reward, episode length, terrain level, DR difficulty, velocity tracking, pitch), no joint panels, "
+        "and a panel without data in this run is swapped for one that has.",
+    )
+    parser.add_argument(
         "--y-range-multiplier",
         type=float,
         default=1.0,
@@ -293,6 +348,7 @@ def main():
         max_points=args.max_points,
         exclude_panels=exclude_panels,
         y_range_multiplier=args.y_range_multiplier,
+        layout=args.layout,
     )
     dashboard.run(interval_ms=int(args.interval * 1000), output_path=args.output)
 

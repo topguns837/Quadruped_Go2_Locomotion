@@ -461,6 +461,13 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error']}
     timeout: 300
 
+  - id: live-dashboard
+    group: env
+    description: the live training dashboard's 3x3 `training` layout has no joint panels and no empty chart (a missing tag swaps in a panel that has data), and the default `all` layout is unchanged
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/common/tests/test_live_dashboard.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
   - id: terrain-eval
     group: env
     gpu: true

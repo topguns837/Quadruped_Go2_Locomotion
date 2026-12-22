@@ -239,7 +239,7 @@ start_dashboard() {
   stop_dashboard
   setsid bash -c '
     for _ in $(seq 1 180); do ls "$1"/events.out.tfevents.* >/dev/null 2>&1 && break; sleep 5; done
-    exec "$2" -p src/common/live_dashboard.py --logdir "$1" --output "$3"
+    exec "$2" -p src/common/live_dashboard.py --logdir "$1" --output "$3" --layout training
   ' _ "$RUN_PATH" "$ISAACLAB_SH" "$DASH_OUT" >/dev/null 2>&1 &
   DASH_PID=$!
   say "dashboard (re)started: pid $DASH_PID, $RUN_PATH -> $DASH_OUT"
