@@ -37,6 +37,18 @@ parser.add_argument(
     "--probe_every", type=int, default=0,
     help="Record the network probe (gradients, input usage; src/training/network_probe.py) every N iterations. 0 = off.",
 )
+parser.add_argument(
+    "--warm_start", type=str, default=None,
+    help="Fresh runs only: start from this trained checkpoint (agents/warm_start.py widens its first layers). Ignored on --resume.",
+)
+parser.add_argument(
+    "--warm_start_difficulty", type=float, default=None,
+    help="With --warm_start: set the domain-randomisation difficulty_scale to this value (0..1) instead of the env default.",
+)
+parser.add_argument(
+    "--warm_start_freeze_iterations", type=int, default=0,
+    help="With --warm_start: keep the parent's actor weights frozen for this many PPO updates (only picture path + new columns learn).",
+)
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
@@ -119,6 +131,39 @@ torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 torch.backends.cudnn.deterministic = False
 torch.backends.cudnn.benchmark = False
+
+
+def _apply_warm_start(runner, env, args) -> None:
+    """Start a FRESH run from a trained parent: copy its layers (first layers widened with zero columns), optionally set the
+    difficulty and freeze the parent's actor for the first N PPO updates. The parent is recorded next to the run's params."""
+    from quadruped_go2_locomotion.agents.warm_start import apply_warm_start
+
+    path = args.warm_start if os.path.isabs(args.warm_start) else os.path.join(os.getcwd(), args.warm_start)
+    parent = torch.load(path, map_location=runner.device, weights_only=False)
+    policy = runner.alg.policy
+    report = apply_warm_start(policy, parent["model_state_dict"])
+    print(f"[INFO]: Warm start from {path}: copied {len(report['copied'])} tensors, zero-padded {report['zero_columns']}")
+    if args.warm_start_difficulty is not None:
+        env.unwrapped.difficulty_scale = float(args.warm_start_difficulty)
+        print(f"[INFO]: Warm start: difficulty_scale set to {args.warm_start_difficulty}")
+    n_freeze = args.warm_start_freeze_iterations
+    if n_freeze > 0 and hasattr(policy, "freeze_actor_trunk"):
+        policy.freeze_actor_trunk(True, keep_columns=policy.n_proprio)
+        updates = {"n": 0}
+        base_update = runner.alg.update
+
+        def update_then_unfreeze(*a, **kw):
+            out = base_update(*a, **kw)
+            updates["n"] += 1
+            if updates["n"] == n_freeze:
+                policy.freeze_actor_trunk(False)
+                print(f"[INFO]: Warm start: actor unfrozen after {n_freeze} updates")
+            return out
+
+        runner.alg.update = update_then_unfreeze
+        print(f"[INFO]: Warm start: actor frozen for the first {n_freeze} updates")
+    with open(os.path.join(runner.log_dir, "warm_start.txt"), "w") as fh:
+        fh.write(f"parent: {path}\nzero_columns: {report['zero_columns']}\n")
 
 
 @hydra_task_config(args_cli.task, args_cli.agent)
@@ -266,6 +311,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             print(f"[INFO]: Restored curriculum from {curriculum_path}: difficulty={curriculum_state['difficulty_scale']:.3f}")
         else:
             print(f"[WARN]: No curriculum state next to {resume_path}; difficulty and terrain levels restart from scratch.")
+
+    elif args_cli.warm_start:
+        _apply_warm_start(runner, env, args_cli)
 
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)

@@ -330,3 +330,18 @@ def test_manual_command_override_steps_before_any_command_is_set(isaac_app):
     assert torch.allclose(cmd[:, :5], torch.zeros(2, 5, device=cmd.device))
     assert torch.allclose(cmd[:, 5], torch.full((2,), float(term.cfg.nominal_height), device=cmd.device))
     env.close()
+
+
+@pytest.mark.parametrize("profile_name,policy_obs,depth", [("rough_b_iter4", 47, False), ("rough_c_iter4", 47 + 64, True)])
+def test_the_iter4_rough_profiles_fit_the_iter4_warm_start(profile_name, policy_obs, depth):
+    """B-iter4 (blind) and C-iter4 (depth): the actor MLP reads iter4's 47 proprio inputs (+ the 64-wide GRU output for C), the critic
+    reads critic 50 + terrain 195 = 245, and iter4's checkpoint (47 / 50 inputs) is a valid warm-start parent for both."""
+    cmd = [sys.executable, os.path.join(TRAINING, "check_profile.py"), "--profile", profile_name, "--phase", "1"]
+    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in done.stdout.splitlines() if ln.startswith("{")]
+    assert lines, f"check_profile printed no result:\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}"
+    result = json.loads(lines[-1])
+    assert done.returncode == 0, result
+    assert result["proprio_obs"] == 47 and result["policy_obs"] == policy_obs and result["critic_obs"] == 245, result
+    assert (result["parent_actor_in"], result["parent_critic_in"]) == (47, 50), result
+    assert ("depth_pixels" in result) == depth, result

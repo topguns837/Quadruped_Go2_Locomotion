@@ -9,6 +9,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -666,6 +667,32 @@ class ArchitectureOverrides(unittest.TestCase):
             },
         )
 
+    def test_depth_noise_may_differ_per_phase_and_is_not_architecture(self):
+        # phase 1 trains on ideal depth, phase 2 on the realistic camera model: env.depth.add_noise is training-time randomisation
+        # (the PLAY config turns it off), so it must not trip the "architecture is constant" check nor reach play / sim2sim
+        path = write_yaml("""
+            experiment_name: e
+            run_dir: r
+            perception: {sensor: d435_front, backend: raycast}
+            overrides:
+              env.depth.add_noise: false
+            phases:
+              - name: ideal
+                iterations: 10
+                batched: false
+                overrides: {}
+              - name: realistic
+                iterations: 10
+                batched: false
+                overrides:
+                  env.depth.add_noise: true
+        """)
+        prof = tp.load_profile(path)
+        self.assertEqual(tp.effective_overrides(prof, 0)["env.depth.add_noise"], False)
+        self.assertEqual(tp.effective_overrides(prof, 1)["env.depth.add_noise"], True)
+        for i in (0, 1):
+            self.assertNotIn("env.depth.add_noise", tp.arch_overrides(prof, i))
+
     def test_training_noise_is_never_part_of_the_architecture(self):
         # play / sim2sim evaluate without observation noise; the arch overrides they receive must not re-enable it
         for name in sorted(os.listdir(PROFILES)):
@@ -852,6 +879,60 @@ class ProbeSetting(unittest.TestCase):
         self.assertEqual(tp.parse_cli(["--profile", "x", "--probe_every", "10"]).probe_every, 10)
 
 
+class WarmStartSetting(unittest.TestCase):
+    """`warm_start: {checkpoint, difficulty_scale?, freeze_actor_iterations?}` starts a fresh run from a trained parent (agents/warm_start.py)."""
+
+    BASE = RunSettings.BASE
+
+    def setUp(self):
+        fd, self.ckpt = tempfile.mkstemp(suffix=".pt")
+        os.close(fd)
+        self.addCleanup(os.remove, self.ckpt)
+
+    def _prof(self, extra=""):
+        extra = extra.replace("\n", "\n        ")
+        return tp.load_profile(write_yaml(self.BASE.format(extra=extra)))
+
+    def _argv(self, extra="", phase=0):
+        return tp.build_batched_command(self._prof(extra), phase)
+
+    def test_off_by_default_emits_nothing(self):
+        self.assertIsNone(self._prof().warm_start)
+        self.assertFalse([a for a in self._argv() if a.startswith("--warm_start")])
+
+    def test_the_key_reaches_the_command_with_its_options(self):
+        argv = self._argv(f"warm_start: {{checkpoint: {self.ckpt}, difficulty_scale: 0.25, freeze_actor_iterations: 300}}")
+        self.assertIn(f"--warm_start={self.ckpt}", argv)
+        self.assertIn("--warm_start_difficulty=0.25", argv)
+        self.assertIn("--warm_start_freeze_iterations=300", argv)
+
+    def test_only_the_checkpoint_is_required(self):
+        argv = self._argv(f"warm_start: {{checkpoint: {self.ckpt}}}")
+        self.assertIn(f"--warm_start={self.ckpt}", argv)
+        self.assertFalse([a for a in argv if a.startswith(("--warm_start_difficulty", "--warm_start_freeze"))])
+
+    def test_a_relative_path_is_resolved_against_the_repo_root(self):
+        prof = self._prof("warm_start: {checkpoint: models/11_18_26_iter4_realistic/model_24999.pt}")
+        self.assertTrue(os.path.isabs(prof.warm_start["checkpoint"]) or prof.warm_start["checkpoint"].startswith("models/"))
+        self.assertIn("--warm_start=models/11_18_26_iter4_realistic/model_24999.pt", tp.build_batched_command(prof, 0))
+
+    def test_every_phase_gets_it_and_train_py_ignores_it_on_a_resume(self):
+        text = self.BASE.format(extra=f"warm_start: {{checkpoint: {self.ckpt}}}").replace(
+            "phases:\n", "phases:\n          - {name: b, iterations: 5, batched: false}\n", 1)
+        prof = tp.load_profile(write_yaml(text.replace("num_phases: 1", "")))
+        self.assertTrue(all(f"--warm_start={self.ckpt}" in tp.build_batched_command(prof, i) for i in range(len(prof.phases))))
+
+    def test_invalid_blocks_are_rejected(self):
+        for extra in ("warm_start: 5", "warm_start: {}", "warm_start: {checkpoint: /no/such/file.pt}",
+                      f"warm_start: {{checkpoint: {self.ckpt}, difficulty_scale: 1.5}}",
+                      f"warm_start: {{checkpoint: {self.ckpt}, difficulty_scale: x}}",
+                      f"warm_start: {{checkpoint: {self.ckpt}, freeze_actor_iterations: 0}}",
+                      f"warm_start: {{checkpoint: {self.ckpt}, freeze_actor_iterations: 2.5}}",
+                      f"warm_start: {{checkpoint: {self.ckpt}, surprise: 1}}"):
+            with self.assertRaises(tp.ProfileError, msg=extra):
+                self._prof(extra)
+
+
 class ShippedProfilesDryRun(unittest.TestCase):
     """The shipped example profile assembles one command per phase without launching anything."""
 
@@ -977,3 +1058,104 @@ class ShippedProfilesStateTheirArchitecture(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerrainPerPhase(unittest.TestCase):
+    """`terrain:` (top level = default for every phase, per phase = that phase's own) links a terrain file to a phase.
+
+    It becomes the `env.terrain_config=<file>` override of that phase. A bare name is a file in
+    src/env/quadruped_go2_locomotion/terrains/, anything else is a path from the repo root (or absolute)."""
+
+    ROUGH = "task: Quadruped-Locomotion-Go2-Rough"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def terrain_file(self, name="t", rows=10, columns=20, size_m=8.0, resolution_m=0.05):
+        path = os.path.join(self.dir, f"{name}.yaml")
+        with open(path, "w") as fh:
+            fh.write(f"tile: {{size_m: {size_m}, resolution_m: {resolution_m}, rows: {rows}, columns: {columns}}}\ntypes: {{}}\n")
+        return path
+
+    def prof(self, top="", phase_a="", phase_b="", task=ROUGH):
+        text = f"""
+            experiment_name: e
+            run_dir: r
+            {task}
+            {top}
+            phases:
+              - {{name: a, iterations: 10, batched: false{phase_a}}}
+              - {{name: b, iterations: 10, batched: false{phase_b}}}
+        """
+        return tp.load_profile(write_yaml(text))
+
+    def terrain_arg(self, prof, phase):
+        found = [a for a in tp.build_batched_command(prof, phase) if a.startswith("env.terrain_config=")]
+        return found[0].split("=", 1)[1] if found else None
+
+    def test_nothing_is_emitted_when_no_terrain_is_linked(self):
+        prof = self.prof()
+        self.assertIsNone(self.terrain_arg(prof, 0))
+        self.assertIsNone(self.terrain_arg(prof, 1))
+
+    def test_each_phase_gets_its_own_file(self):
+        a, b = self.terrain_file("easy"), self.terrain_file("full")
+        prof = self.prof(phase_a=f", terrain: {a}", phase_b=f", terrain: {b}")
+        self.assertEqual(self.terrain_arg(prof, 0), a)
+        self.assertEqual(self.terrain_arg(prof, 1), b)
+
+    def test_a_top_level_terrain_is_the_default_and_a_phase_wins(self):
+        a, b = self.terrain_file("default"), self.terrain_file("own")
+        prof = self.prof(top=f"terrain: {a}", phase_b=f", terrain: {b}")
+        self.assertEqual(self.terrain_arg(prof, 0), a)
+        self.assertEqual(self.terrain_arg(prof, 1), b)
+
+    def test_a_bare_name_is_a_file_in_the_terrains_folder(self):
+        prof = self.prof(phase_a=", terrain: flat", phase_b=", terrain: terrain")
+        self.assertTrue(self.terrain_arg(prof, 0).endswith("terrains/flat.yaml"))
+        self.assertTrue(self.terrain_arg(prof, 1).endswith("terrains/terrain.yaml"))
+        self.assertTrue(os.path.isfile(os.path.join(tp.REPO_ROOT, self.terrain_arg(prof, 0))))
+
+    def test_a_repo_relative_path_is_kept_as_given(self):
+        prof = self.prof(phase_a=", terrain: src/env/quadruped_go2_locomotion/terrains/flat.yaml")
+        self.assertEqual(self.terrain_arg(prof, 0), "src/env/quadruped_go2_locomotion/terrains/flat.yaml")
+
+    def test_a_missing_file_is_refused_with_its_name(self):
+        for ref in ("no_such_terrain", "nowhere/at_all.yaml"):
+            with self.assertRaisesRegex(tp.ProfileError, "terrain.*no_such_terrain|terrain.*at_all"):
+                self.prof(phase_a=f", terrain: {ref}")
+
+    def test_it_needs_a_rough_task(self):
+        a = self.terrain_file()
+        with self.assertRaisesRegex(tp.ProfileError, "Rough"):
+            self.prof(phase_a=f", terrain: {a}", task="task: Quadruped-Locomotion-Go2")
+
+    def test_it_cannot_be_given_twice(self):
+        a = self.terrain_file()
+        with self.assertRaisesRegex(tp.ProfileError, "env.terrain_config"):
+            self.prof(top="overrides: {env.terrain_config: x.yaml}", phase_a=f", terrain: {a}")
+
+    def test_the_grid_must_be_the_same_in_every_phase(self):
+        # terrain levels are saved per env and resumed across phases: rows, columns, tile size and resolution cannot change
+        for field, value in (("rows", 8), ("columns", 16), ("size_m", 6.0), ("resolution_m", 0.1)):
+            a, b = self.terrain_file("a"), self.terrain_file("b", **{field: value})
+            with self.assertRaisesRegex(tp.ProfileError, field):
+                self.prof(phase_a=f", terrain: {a}", phase_b=f", terrain: {b}")
+
+    def test_a_phase_without_a_terrain_counts_as_the_default_grid(self):
+        odd = self.terrain_file("odd", rows=7)
+        with self.assertRaisesRegex(tp.ProfileError, "rows"):
+            self.prof(phase_a=f", terrain: {odd}")  # phase b has none: the env default is 10 rows
+
+    def test_the_mix_may_change_between_phases(self):
+        a, b = self.terrain_file("a"), self.terrain_file("b")
+        with open(b, "a") as fh:
+            fh.write("curriculum: {start_row: 1}\n")
+        self.prof(phase_a=f", terrain: {a}", phase_b=f", terrain: {b}")  # no error
+
+    def test_a_terrain_is_not_architecture(self):
+        a, b = self.terrain_file("a"), self.terrain_file("b")
+        prof = self.prof(phase_a=f", terrain: {a}", phase_b=f", terrain: {b}")
+        for i in (0, 1):
+            self.assertNotIn("env.terrain_config", tp.arch_overrides(prof, i))

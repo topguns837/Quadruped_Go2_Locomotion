@@ -54,11 +54,11 @@ _PERCEPTION_KEYS = {"sensor", "backend"}
 _DEPTH_PREFIX = "env.depth."
 TRAIN_BATCHED = "src/training/train_batched.sh"
 
-_PHASE_KEYS = {"name", "iterations", "batched", "batch_iterations", "num_envs", "seed", "overrides"}
+_PHASE_KEYS = {"name", "iterations", "batched", "batch_iterations", "num_envs", "seed", "overrides", "terrain"}
 _TOPLEVEL_KEYS = {
     "experiment_name", "run_dir", "task", "num_envs", "seed", "dashboard", "viewer", "dashboard_output",
     "headless", "rendering_mode", "livestream", "max_fails",
-    "overrides", "num_phases", "phases", "perception", "probe",
+    "overrides", "num_phases", "phases", "perception", "probe", "warm_start", "terrain",
 }
 RENDERING_MODES = ("performance", "balanced", "quality")
 LIVESTREAM_MODES = (1, 2)
@@ -92,7 +92,7 @@ _ARCH_PREFIXES = (
 )
 # Training-time randomisation that also sits under env.observations: NOT architecture. play / sim2sim evaluate without
 # observation noise (the PLAY config zeroes it), so forwarding it would switch it back on.
-_ARCH_EXCLUDE_SEGMENTS = {"noise_amp", "noise", "latency_ms"}
+_ARCH_EXCLUDE_SEGMENTS = {"noise_amp", "noise", "latency_ms", "add_noise"}
 _HISTORY_KEYS = ("env.observations.policy.history_length", "env.observations.critic.history_length")
 _ACTUATOR_GROUPS = ("hip_thigh", "calves")
 _GAIN_FIELDS = ("stiffness", "damping")
@@ -111,6 +111,7 @@ class Phase:
     num_envs: int | None = None
     seed: int | None = None
     overrides: dict[str, Any] = field(default_factory=dict)
+    terrain: str | None = None  # terrain file of this phase (repo-relative); None = the profile's `terrain:`, else the env default
 
 
 @dataclass
@@ -135,6 +136,11 @@ class TrainingProfile:
     max_fails: int | None = None
     # `probe: {every: N}`: record the network probe (src/training/network_probe.py) every N iterations. None = off.
     probe_every: int | None = None
+    # `warm_start: {checkpoint, difficulty_scale?, freeze_actor_iterations?}`: a FRESH run starts from a trained parent
+    # (src/env/.../agents/warm_start.py); train.py ignores it on a resume. None = off.
+    warm_start: dict[str, Any] | None = None
+    # `terrain:` the terrain file every phase trains on unless the phase has its own (a bare name = a file in terrains/).
+    terrain: str | None = None
     overrides: dict[str, Any] = field(default_factory=dict)  # applied to every phase (phase wins on conflict)
     # The `perception:` block expanded into env.depth.* overrides (sensor file + backend). Empty = a blind run.
     perception: dict[str, Any] = field(default_factory=dict)
@@ -205,6 +211,8 @@ def load_profile(path: str, sensor: str | None = None, depth_backend: str | None
         livestream=_opt_choice(path, "livestream", raw.get("livestream"), LIVESTREAM_MODES),
         max_fails=_opt_positive_int(path, "max_fails", raw.get("max_fails")),
         probe_every=_parse_probe(path, raw.get("probe")),
+        warm_start=_parse_warm_start(path, raw.get("warm_start")),
+        terrain=_parse_terrain(path, "the profile", raw.get("terrain")),
         overrides=raw.get("overrides") or {},
         num_phases=int(num_phases),
         phases=phases,
@@ -217,6 +225,7 @@ def load_profile(path: str, sensor: str | None = None, depth_backend: str | None
                 _refuse_depth_override(path, dotted)
     for i, phase in enumerate(profile.phases):
         _check_architecture(path, phase.name, effective_overrides(profile, i))
+    _check_terrains(path, profile)
     _check_architecture_is_constant(path, profile)
     return profile
 
@@ -291,6 +300,7 @@ def _parse_phase(path: str, idx: int, rp: Any, seen_names: set[str]) -> Phase:
         num_envs=_opt_int(path, f"phase '{name}'.num_envs", rp.get("num_envs")),
         seed=_opt_int(path, f"phase '{name}'.seed", rp.get("seed")),
         overrides=rp.get("overrides") or {},
+        terrain=_parse_terrain(path, f"phase '{name}'", rp.get("terrain")),
     )
 
 
@@ -401,6 +411,9 @@ def effective_overrides(profile: TrainingProfile, phase_idx: int) -> dict[str, A
     merged = dict(profile.perception)
     merged.update(_flatten_map(profile.overrides))
     merged.update(_flatten_map(profile.phases[phase_idx].overrides))
+    terrain = profile.phases[phase_idx].terrain or profile.terrain
+    if terrain:
+        merged["env.terrain_config"] = terrain
     return merged
 
 
@@ -487,6 +500,12 @@ def build_batched_command(
     probe_every = _first_not_none(cli_probe_every, profile.probe_every)
     if probe_every:  # None or 0 = off; train_batched.sh hands it on to train.py
         argv += [f"--probe_every={probe_every}"]
+    if profile.warm_start:  # every phase: train.py applies it only to a fresh run and ignores it when it resumes
+        argv += [f"--warm_start={profile.warm_start['checkpoint']}"]
+        if profile.warm_start.get("difficulty_scale") is not None:
+            argv += [f"--warm_start_difficulty={profile.warm_start['difficulty_scale']}"]
+        if profile.warm_start.get("freeze_actor_iterations") is not None:
+            argv += [f"--warm_start_freeze_iterations={profile.warm_start['freeze_actor_iterations']}"]
     # Live graphs: CLI > profile. train_batched.sh restarts the dashboard each batch; with it off there is nothing
     # for a viewer or an output path to do, so those flags are only emitted while the dashboard is on.
     dashboard = _first_not_none(cli_dashboard, profile.dashboard)
@@ -542,6 +561,85 @@ def _parse_probe(path: str, block: Any) -> int | None:
     if not isinstance(block, dict) or set(block) != {"every"}:
         raise ProfileError(f"{path}: 'probe' must be a mapping with exactly one key, 'every' (e.g. probe: {{every: 25}})")
     return _opt_positive_int(path, "probe.every", block["every"])
+
+
+_WARM_START_KEYS = {"checkpoint", "difficulty_scale", "freeze_actor_iterations"}
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _parse_warm_start(path: str, block: Any) -> dict[str, Any] | None:
+    """The ``warm_start:`` block -> a checked dict (None when absent). The checkpoint must exist (relative paths: repo root)."""
+    if block is None:
+        return None
+    if not isinstance(block, dict) or not block:
+        raise ProfileError(f"{path}: 'warm_start' must be a mapping with a 'checkpoint' (e.g. warm_start: {{checkpoint: models/x/model_1.pt}})")
+    unknown = set(block) - _WARM_START_KEYS
+    if unknown:
+        raise ProfileError(f"{path}: unknown warm_start key(s) {sorted(unknown)}; allowed {sorted(_WARM_START_KEYS)}")
+    ckpt = block.get("checkpoint")
+    if not isinstance(ckpt, str) or not ckpt:
+        raise ProfileError(f"{path}: warm_start.checkpoint must be a file path (got {ckpt!r})")
+    if not os.path.isfile(ckpt if os.path.isabs(ckpt) else os.path.join(REPO_ROOT, ckpt)):
+        raise ProfileError(f"{path}: warm_start.checkpoint {ckpt!r} does not exist")
+    out: dict[str, Any] = {"checkpoint": ckpt}
+    scale = block.get("difficulty_scale")
+    if scale is not None:
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0.0 <= scale <= 1.0:
+            raise ProfileError(f"{path}: warm_start.difficulty_scale must be a number in [0, 1] (got {scale!r})")
+        out["difficulty_scale"] = float(scale)
+    out["freeze_actor_iterations"] = _opt_positive_int(path, "warm_start.freeze_actor_iterations", block.get("freeze_actor_iterations"))
+    if out["freeze_actor_iterations"] is None:
+        del out["freeze_actor_iterations"]
+    return out
+
+
+TERRAINS_DIR = os.path.join(REPO_ROOT, "src", "env", "quadruped_go2_locomotion", "terrains")
+_TERRAIN_GRID_KEYS = ("size_m", "resolution_m", "rows", "columns")
+
+
+def _parse_terrain(path: str, where: str, ref: Any) -> str | None:
+    """A ``terrain:`` value -> the file's path (repo-relative when inside the repo). A bare name is ``terrains/<name>.yaml``."""
+    if ref is None:
+        return None
+    if not isinstance(ref, str) or not ref:
+        raise ProfileError(f"{path}: terrain of {where} must be a file name or path (got {ref!r})")
+    bare = "/" not in ref and not ref.endswith((".yaml", ".yml"))
+    full = os.path.join(TERRAINS_DIR, ref + ".yaml") if bare else (ref if os.path.isabs(ref) else os.path.join(REPO_ROOT, ref))
+    if not os.path.isfile(full):
+        raise ProfileError(f"{path}: terrain {ref!r} of {where} does not exist (looked for {full})")
+    return os.path.relpath(full, REPO_ROOT) if full.startswith(REPO_ROOT + os.sep) else full
+
+
+def _terrain_grid(file: str) -> dict[str, Any]:
+    full = file if os.path.isabs(file) else os.path.join(REPO_ROOT, file)
+    with open(full) as fh:
+        tile = (yaml.safe_load(fh) or {}).get("tile") or {}
+    defaults = {"size_m": 8.0, "resolution_m": 0.05, "rows": 10, "columns": 20}  # terrains/terrain_config.py defaults
+    return {k: tile.get(k, defaults[k]) for k in _TERRAIN_GRID_KEYS}
+
+
+def _check_terrains(path: str, profile: TrainingProfile) -> None:
+    """A phase's terrain needs a Rough task, must not be set twice, and every phase must use the same tile grid: the
+    terrain level of each env is saved with the checkpoint and resumed by the next phase."""
+    files = [p.terrain or profile.terrain for p in profile.phases]
+    if not any(files):
+        return
+    if "Rough" not in profile.task:
+        raise ProfileError(f"{path}: `terrain:` needs a Rough task (the flat task has no terrain mix); task is {profile.task!r}")
+    for idx, phase in enumerate(profile.phases):
+        if "env.terrain_config" in _flatten_map(profile.overrides) or "env.terrain_config" in _flatten_map(phase.overrides):
+            raise ProfileError(f"{path}: set the terrain with `terrain:`, not with an env.terrain_config override (phase '{phase.name}')")
+    default = os.path.join(TERRAINS_DIR, "terrain.yaml")  # a phase without its own terrain trains on the env default
+    grids = {idx: _terrain_grid(f or default) for idx, f in enumerate(files)}
+    first_idx = next(iter(grids))
+    for idx, grid in grids.items():
+        for key in _TERRAIN_GRID_KEYS:
+            if grid[key] != grids[first_idx][key]:
+                raise ProfileError(
+                    f"{path}: phase '{profile.phases[idx].name}' terrain has tile.{key}={grid[key]} but phase "
+                    f"'{profile.phases[first_idx].name}' has {grids[first_idx][key]}; the grid (rows, columns, size_m, resolution_m) "
+                    f"must be the same in every phase because the terrain levels are resumed across phases"
+                )
 
 
 def _opt_choice(path: str, field_name: str, v: Any, choices: tuple) -> Any:

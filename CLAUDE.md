@@ -26,6 +26,9 @@ src/
       robot_cfg.py          # Go2 + arm actuators (kp/kd), USD asset
       agents/rsl_rl_ppo_cfg.py   # PPO hyperparameters (PPORunnerVisionCfg = Train C)
       agents/actor_critic_depth.py  # Train C policy: depth CNN + GRU actor, privileged critic; register_with_runner() makes RSL-RL find it by name
+                            #   + ActorCriticPerceptive (picture -> GRU only, proprio straight into the actor MLP, plain-MLP critic; select with agent.policy.class_name)
+      agents/warm_start.py  # widen a trained checkpoint into a bigger network (zero columns), so a new run starts acting like iter4; profile key `warm_start:`
+      modules/defm_encoder.py  # vendored frozen DeFM EfficientNet-B0 depth encoder (no pip install); weights via resources/fetch_defm.sh into .pretrained_checkpoints/
       mdp/                  # commands.py rewards.py observations.py actions.py events.py curriculums.py ... sensor_names.py foot_pose.py (read the slow PhysX body names / COM offsets once; reward terms must use them, not sensor.body_names or body_com_pose_w, which cost ~200 ms of a 250 ms step)
                             #   Rough task only: terrain_reference.py (height tables) terrain_relative.py + terrain_curriculum_math.py (torch maths) terrain_rewards.py terrain_observations.py (critic-only `terrain` group: heightmap, foot contacts/clearances; critic reads it via `agent.obs_groups.critic=[critic,terrain]`)
       terrains/             # terrain.yaml (THE terrain mix: types on/off, weights, difficulty, limits), height_fields.py (shapes, numpy only),
@@ -40,6 +43,9 @@ src/
     network_snapshot.py (no training run needed: `--checkpoint model_N.pt` or `--profile NAME` writes a static view to logs/network_views/<name>, structure + weights only; open it with common/network_viewer.py --logdir)
     check_profile.py (pre-flight: profile -> real env cfg -> obs widths vs a checkpoint) profile_resolve.py
     profiles/               # training recipes (--profile <name>)      tests/
+                            #   a profile (top level) or a phase can link a terrain file: `terrain: rough_terrain_phase_1` (a bare name = src/env/.../terrains/<name>.yaml,
+                            #   else a path from the repo root); it becomes that phase's env.terrain_config. All phases must share the tile grid (rows/columns/size/resolution).
+                            #   `warm_start: {checkpoint, difficulty_scale?, freeze_actor_iterations?}` starts a fresh run from a trained parent (agents/warm_start.py)
   play/                     # run/evaluate a policy in Isaac Sim: play.py eval_velocity_tracking.py verify_obs_stacking.py
                             #   eval_terrain.py (score a policy per terrain type x difficulty row on a fixed course; scoring rules in terrain_scoring.py, numpy only)
   sim2sim/                  # MuJoCo runner for exported policies (see src/sim2sim/README.md)

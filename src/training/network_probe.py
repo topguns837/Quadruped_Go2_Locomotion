@@ -149,7 +149,7 @@ def _drawn_inputs(la: LayerInfo, layers: list[LayerInfo]) -> tuple[LayerInfo | N
     encoder_out = None
     if la.kind == "rnn":
         encoders = [x for x in layers if x.group == "depth_encoder"]
-        if encoders and la.group == "memory_a":
+        if encoders and la.group == "memory_a" and not any(x.group == "visual_proj" for x in layers):
             encoder_out = encoders[-1].out_features
     return prev, encoder_out
 
@@ -206,6 +206,10 @@ def _rnn_out(memory: nn.Module, x: torch.Tensor, hidden):
 
 def actor_mean(policy: nn.Module, obs, hidden=None) -> torch.Tensor:
     """The actor's mean action, the same path as ``act_inference``, with no side effects on the policy."""
+    if hasattr(policy, "visual_proj"):  # ActorCriticPerceptive: GRU on the picture only, proprio joins at the actor MLP
+        feature = policy.depth_encoder(obs[policy.depth_group]) if policy.encoder_kind == "small_cnn" else obs[policy.depth_group]
+        h = _rnn_out(policy.memory_a, policy.visual_proj(feature), hidden)
+        return policy.actor(torch.cat((policy._proprio(obs), h), dim=-1))
     x = policy.actor_obs_normalizer(policy.get_actor_obs(obs))
     if hasattr(policy, "memory_a"):
         x = _rnn_out(policy.memory_a, x, hidden)
@@ -214,7 +218,7 @@ def actor_mean(policy: nn.Module, obs, hidden=None) -> torch.Tensor:
 
 
 def critic_value(policy: nn.Module, obs, hidden=None) -> torch.Tensor:
-    x = policy.critic_obs_normalizer(policy.get_critic_obs(obs))
+    x = getattr(policy, "critic_obs_normalizer", torch.nn.Identity())(policy.get_critic_obs(obs))
     if hasattr(policy, "memory_c"):
         x = _rnn_out(policy.memory_c, x, hidden)
     return policy.critic(x)
@@ -273,7 +277,9 @@ def input_usage(policy: nn.Module, obs, hidden_actor, layout: dict, obs_critic=N
 def column_norms(policy: nn.Module, layout: dict) -> dict[str, np.ndarray]:
     """Norm of the first layer's weight column of every input feature (needs no data). Groups the network encodes first
     (the depth image) have no column of their own: NaN."""
-    weight = (policy.memory_a.rnn.weight_ih_l0 if hasattr(policy, "memory_a") else policy.actor[0].weight).detach()
+    # ActorCriticPerceptive: the proprio columns are the first columns of the actor MLP (the GRU only sees the picture)
+    use_gru = hasattr(policy, "memory_a") and not hasattr(policy, "visual_proj")
+    weight = (policy.memory_a.rnn.weight_ih_l0 if use_gru else policy.actor[0].weight).detach()
     plain = list(getattr(policy, "proprio_groups", None) or policy.obs_groups["policy"])
     out, col = {}, 0
     for g in policy.obs_groups["policy"]:

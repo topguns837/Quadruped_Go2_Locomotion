@@ -35,9 +35,9 @@ import numpy as np
 MODES = ("block", "neuron")
 SIDES = ("actor", "critic")
 VANISHING, EXPLODING = 1e-6, 1e2
-_RANK = {"depth_encoder": 0, "memory_a": 1, "memory_c": 1, "actor": 2, "critic": 2}  # pipeline order of a layer's group
+_RANK = {"depth_encoder": 0, "visual_proj": 1, "memory_a": 2, "memory_c": 2, "actor": 3, "critic": 3}  # pipeline order of a layer's group
 _UNIT_KINDS = ("linear", "conv", "rnn")  # layers drawn as dots in the neuron view (Linear: neurons, Conv: channels, RNN: hidden units)
-_SIDE_GROUPS = {"actor": ("depth_encoder", "memory_a", "actor"), "critic": ("memory_c", "critic")}
+_SIDE_GROUPS = {"actor": ("depth_encoder", "visual_proj", "memory_a", "actor"), "critic": ("memory_c", "critic")}
 
 
 # ------------------------------------------------------------------------------------------------------- data
@@ -147,10 +147,15 @@ def _chain(stages: list[dict]):
     body = list(range(n_inputs, len(stages)))
     encoder = next((i for i in body if stages[i].get("info", {}).get("group") == "depth_encoder"), None)
     rnn = next((i for i in body if stages[i]["kind"] == "rnn"), None)
+    # ActorCriticPerceptive (a visual_proj layer exists): proprio inputs go straight into the actor MLP, not into the GRU
+    perceptive = any(stages[i].get("info", {}).get("group") == "visual_proj" for i in body)
+    mlp = next((i for i in body if stages[i].get("info", {}).get("group") == "actor"), None) if perceptive else None
     edges = []
     for i in range(n_inputs):
         if stages[i]["image"] and encoder is not None:
             edges.append((i, encoder))
+        elif mlp is not None:
+            edges.append((i, mlp))
         else:
             edges.append((i, rnn if rnn is not None else body[0]))
     edges += list(zip(body[:-1], body[1:]))

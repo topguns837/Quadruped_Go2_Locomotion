@@ -447,6 +447,20 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
     timeout: 300
 
+  - id: actor-critic-perceptive
+    group: env
+    description: ActorCriticPerceptive (picture -> GRU, proprio straight into iter4's MLP, plain-MLP critic) and the warm start that makes iteration 0 act exactly like iter4
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_actor_critic_perceptive.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: depth-defm-encoder
+    group: env
+    description: the vendored DeFM EfficientNet-B0 depth encoder (frozen, dependency-free) loads strictly and preprocesses depth as DeFM publishes it (the reference comparison needs DEFM_REFERENCE_SRC and is skipped without it)
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/env/tests/test_defm_encoder.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error']}
+    timeout: 300
+
   - id: terrain-eval
     group: env
     gpu: true

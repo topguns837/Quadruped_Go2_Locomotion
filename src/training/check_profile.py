@@ -59,24 +59,42 @@ def main() -> int:
         dims = env.unwrapped.observation_manager.group_obs_dim
         groups = agent_cfg.to_dict()["obs_groups"]  # the critic may read several groups (e.g. critic + terrain)
         policy_cfg = agent_cfg.to_dict()["policy"]
-        depth_group = policy_cfg.get("depth_group") if policy_cfg.get("class_name") == "ActorCriticDepthRecurrent" else None
+        perceptive = policy_cfg.get("class_name") == "ActorCriticPerceptive"
+        depth_group = policy_cfg.get("depth_group") if policy_cfg.get("class_name") in ("ActorCriticDepthRecurrent", "ActorCriticPerceptive") else None
         if depth_group:
             # The depth actor sees proprioception + the CNN's latent, not the pixels (agents/actor_critic_depth.py).
             pixels = int(dims[depth_group][0])
             result["depth_pixels"] = pixels
-            if pixels != policy_cfg["depth_h"] * policy_cfg["depth_w"]:
+            if pixels != policy_cfg["depth_h"] * policy_cfg["depth_w"] and policy_cfg.get("encoder", "small_cnn") == "small_cnn":
                 raise ValueError(
                     f"the depth group has {pixels} pixels per env but the policy expects "
                     f"{policy_cfg['depth_h']}x{policy_cfg['depth_w']} (agent.policy.depth_h/depth_w vs env.depth.image)"
                 )
             proprio = sum(int(dims[g][0]) for g in groups["policy"] if g != depth_group)
-            result["policy_obs"] = proprio + int(policy_cfg["depth_latent"])
+            # ActorCriticPerceptive: the actor MLP reads proprio + the GRU hidden state (the picture never reaches it directly)
+            result["policy_obs"] = proprio + int(policy_cfg["rnn_hidden_dim" if perceptive else "depth_latent"])
+            result["proprio_obs"] = proprio
         else:
             result["policy_obs"] = sum(int(dims[g][0]) for g in groups["policy"])
+            result["proprio_obs"] = result["policy_obs"]
         result["critic_obs"] = sum(int(dims[g][0]) for g in groups["critic"])
         env.close()
         result["ok"] = True
-        if args.checkpoint:
+        checkpoint = (profile.warm_start or {}).get("checkpoint") if not args.checkpoint else None  # --checkpoint = a resume check
+        if checkpoint:
+            # A warm start: the parent's first layers are WIDENED (zero columns), so its widths must be the proprio inputs and the
+            # critic's non-terrain inputs, never wider than the new network's.
+            path = checkpoint if os.path.isabs(checkpoint) else os.path.join(tp.REPO_ROOT, checkpoint)
+            state = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
+            actor_in, critic_in = int(state["actor.0.weight"].shape[1]), int(state["critic.0.weight"].shape[1])
+            result.update(parent_actor_in=actor_in, parent_critic_in=critic_in, warm_start=checkpoint)
+            result["ok"] = actor_in == result["proprio_obs"] and critic_in <= result["critic_obs"]
+            if not result["ok"]:
+                result["error"] = (
+                    f"the warm-start parent has input widths {actor_in}/{critic_in}; this profile needs the actor's proprio width "
+                    f"{result['proprio_obs']} and a critic width <= {result['critic_obs']}"
+                )
+        elif args.checkpoint:
             state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model_state_dict"]
             # a recurrent policy's first layer is the RNN's input, not the MLP's
             def first(side: str):

@@ -82,6 +82,23 @@ class DefaultFile(unittest.TestCase):
             self.assertEqual(z.shape, (159, 159))
 
 
+class ShippedFiles(unittest.TestCase):
+    """Every terrain file in terrains/ loads, and the files that profiles link to the phases of one run share one tile grid."""
+
+    def test_every_file_loads(self):
+        for name in sorted(os.listdir(_DIR)):
+            if name.endswith(".yaml"):
+                with self.subTest(name):
+                    tc.load(os.path.join(_DIR, name))
+
+    def test_the_phase_files_of_the_iter4_rough_profiles_share_a_grid(self):
+        grids = []
+        for name in ("rough_terrain_phase_1.yaml", "terrain.yaml"):
+            mix = tc.load(os.path.join(_DIR, name))
+            grids.append((mix.size_m, mix.resolution_m, mix.rows, len(mix.columns)))
+        self.assertEqual(grids[0], grids[1])
+
+
 class Columns(unittest.TestCase):
     def test_weights_are_shares_not_counts(self):
         mix = tc.load(base(flat={"weight": 4}, gaps={"weight": 1}))

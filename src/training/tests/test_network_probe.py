@@ -337,3 +337,84 @@ class TestOutputs:
 
     def test_the_probe_leaves_the_writer_alone_when_there_is_none(self, tmp_path):
         run_updates(mlp_policy, mlp_obs, tmp_path, True, n=1, writer=None)
+
+
+# --------------------------------------------------------------------------------------------- ActorCriticPerceptive
+
+
+def perceptive_policy(seed=0, encoder="small_cnn"):
+    torch.manual_seed(seed)
+    depth_width = H * W if encoder == "small_cnn" else 7
+    obs = TensorDict(
+        {"policy": torch.zeros(4, F), "depth": torch.zeros(4, depth_width), "critic": torch.zeros(4, F + 2)}, batch_size=[4]
+    )
+    groups = {"policy": ["policy", "depth"], "critic": ["critic"]}
+    return acd.ActorCriticPerceptive(
+        obs, groups, ACTIONS, actor_hidden_dims=[16, 8], critic_hidden_dims=[16, 8], rnn_type="gru", rnn_hidden_dim=10,
+        depth_h=H, depth_w=W, depth_latent=5, depth_channels=[4, 4, 4], visual_proj_dim=9, encoder=encoder, init_noise_std=1.0,
+    )
+
+
+class TestPerceptive:
+    def test_layers_include_visual_proj_and_no_critic_memory(self):
+        layers = {la.name: la for la in probe_mod.discover_layers(perceptive_policy())}
+        assert layers["visual_proj.0"].group == "visual_proj" and layers["visual_proj.0"].out_features == 9
+        assert layers["memory_a.rnn"].in_features == 9  # the GRU sees only the picture feature
+        assert layers["actor.0"].in_features == F + 10  # proprio + GRU hidden
+        assert not any(la.group == "memory_c" for la in layers.values())
+
+    def test_gru_samples_come_from_the_visual_projection_not_the_encoder(self):
+        policy = perceptive_policy()
+        layers = probe_mod.discover_layers(policy)
+        meta = {m["name"]: m for m in probe_mod.layer_meta(layers)}
+        assert meta["memory_a.rnn"]["sample_in"] == list(range(9))  # every GRU input comes from a drawn stage
+        samples = probe_mod.weight_samples(policy, layers)
+        assert samples["sample/memory_a.rnn"].shape == (10, 9)
+
+    def test_actor_mean_matches_act_inference(self):
+        policy, obs = perceptive_policy(), depth_obs()
+        policy.reset()
+        expected = policy.act_inference(obs)
+        policy.reset()
+        got = probe_mod.actor_mean(policy, obs)
+        assert torch.allclose(got, expected, atol=1e-6)
+
+    def test_critic_value_matches_evaluate(self):
+        policy, obs = perceptive_policy(), depth_obs()
+        assert torch.allclose(probe_mod.critic_value(policy, obs), policy.evaluate(obs), atol=1e-6)
+
+    def test_input_usage_and_column_norms_cover_proprio_and_picture(self):
+        policy, obs = perceptive_policy(), depth_obs()
+        out = probe_mod.input_usage(policy, obs, None, DEPTH_LAYOUT)
+        assert set(out["share"]) == {"policy", "depth"} and abs(sum(out["share"].values()) - 1.0) < 1e-5
+        assert out["share"]["depth"] > 0  # the picture reaches the action through the GRU
+        cols = probe_mod.column_norms(policy, {**DEPTH_LAYOUT, "policy": {"width": F}})
+        assert cols["policy"].shape == (F,) and np.isfinite(cols["policy"]).all()
+        assert np.isnan(cols["depth"]).all()
+
+    def test_features_mode_runs(self):
+        policy = perceptive_policy(encoder="features")
+        layers = probe_mod.discover_layers(policy)
+        assert not any(la.group == "depth_encoder" for la in layers)
+        obs = TensorDict({"policy": torch.randn(8, F), "depth": torch.randn(8, 7), "critic": torch.randn(8, F + 2)}, batch_size=[8])
+        assert probe_mod.actor_mean(policy, obs).shape == (8, ACTIONS)
+
+    def test_probe_on_gives_bit_identical_weights_to_probe_off(self, tmp_path):
+        torch.manual_seed(5)
+        off, _, _ = run_updates(perceptive_policy, depth_obs, tmp_path / "off", False)
+        torch.manual_seed(5)
+        on, _, probe = run_updates(perceptive_policy, depth_obs, tmp_path / "on", True)
+        for (k, a), (_, b) in zip(off.state_dict().items(), on.state_dict().items()):
+            assert torch.equal(a, b), k
+        assert not probe.disabled and probe.last_record["grad_norm"]["visual_proj.0"] > 0
+
+    def test_onnx_has_the_cnn_the_gru_and_the_proprio_skip(self, tmp_path):
+        onnx = pytest.importorskip("onnx")
+        run_updates(perceptive_policy, depth_obs, tmp_path, True, n=1)
+        out = os.path.join(str(tmp_path), "probe")
+        for name in ("actor.onnx", "critic.onnx"):
+            onnx.checker.check_model(onnx.load(os.path.join(out, name)))
+        ops = {n.op_type for n in onnx.load(os.path.join(out, "actor.onnx")).graph.node}
+        assert "Conv" in ops and "GRU" in ops
+        ops_critic = {n.op_type for n in onnx.load(os.path.join(out, "critic.onnx")).graph.node}
+        assert "GRU" not in ops_critic  # the critic is a plain MLP

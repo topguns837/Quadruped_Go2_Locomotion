@@ -66,6 +66,11 @@ class RslRlPpoActorCriticDepthCfg(RslRlPpoActorCriticRecurrentCfg):
     depth_near: float = 0.28
     depth_far: float = 2.0
     """Sensor range in metres; the encoder scales depth by ``depth_far``."""
+    visual_proj_dim: int = 128
+    """``ActorCriticPerceptive`` only: width of the Linear that sits between the encoder and the GRU (ignored by the older class)."""
+    encoder: str = "small_cnn"
+    """``ActorCriticPerceptive`` only: ``small_cnn`` (pixels -> in-policy CNN) or ``features`` (the depth group already holds a
+    feature vector, e.g. precomputed DeFM features). A profile selects the new class with ``agent.policy.class_name=ActorCriticPerceptive``."""
 
 
 @configclass

@@ -119,6 +119,43 @@ class TestStages:
         assert layers == ["memory_c.rnn", "critic.0", "critic.2"]
 
 
+def perceptive_meta():
+    """ActorCriticPerceptive: picture -> CNN -> visual_proj -> GRU; proprio joins at the actor MLP; the critic is a plain MLP."""
+    meta = depth_meta()
+    meta["layers"] = [
+        layer("depth_encoder.conv.0", "conv", "depth_encoder", 2, 4, sample=True),
+        layer("depth_encoder.head.1", "linear", "depth_encoder", 64, 5, sample=True),
+        layer("visual_proj.0", "linear", "visual_proj", 5, 9, sample=True),
+        layer("memory_a.rnn", "rnn", "memory_a", 9, 10, sample=True),
+        layer("actor.0", "linear", "actor", F + 10, 16, sample=True), layer("actor.2", "linear", "actor", 16, 3, output=True, sample=True),
+        layer("critic.0", "linear", "critic", 14, 16, sample=True), layer("critic.2", "linear", "critic", 16, 1, output=True, sample=True),
+    ]
+    return meta
+
+
+class TestPerceptiveLayout:
+    def test_pipeline_order_and_critic_without_memory(self):
+        layers = [s["layer"] for s in nv.side_stages(perceptive_meta(), "actor") if s.get("layer")]
+        assert layers == ["depth_encoder.conv.0", "depth_encoder.head.1", "visual_proj.0", "memory_a.rnn", "actor.0", "actor.2"]
+        assert [s["layer"] for s in nv.side_stages(perceptive_meta(), "critic") if s.get("layer")] == ["critic.0", "critic.2"]
+
+    def test_proprio_goes_to_the_actor_mlp_and_the_picture_to_the_cnn(self):
+        stages = nv.side_stages(perceptive_meta(), "actor")
+        edges = nv._chain(stages)
+        names = {i: s.get("layer") for i, s in enumerate(stages)}
+        proprio, picture = 0, 1
+        assert (proprio, next(i for i, n in names.items() if n == "actor.0")) in edges
+        assert (picture, next(i for i, n in names.items() if n == "depth_encoder.conv.0")) in edges
+
+    @pytest.mark.parametrize("mode", ["block", "neuron"])
+    @pytest.mark.parametrize("side", ["actor", "critic"])
+    def test_it_renders(self, tmp_path, mode, side):
+        run = write_run(tmp_path, fix_sample_columns(perceptive_meta()))
+        out = tmp_path / "view.png"
+        nv.render_png(run, str(out), mode=mode, side=side)
+        assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and out.stat().st_size > 5000
+
+
 class TestNeuronViewOfCnnAndRnn:
     def draw(self, tmp_path, side):
         import matplotlib.pyplot as plt
