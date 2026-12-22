@@ -392,6 +392,7 @@ class Viewer:
 
         self.run, self.mode, self.side, self.iteration, self.live = Run(logdir), mode, side, iteration, iteration is None
         self.interactive = interactive
+        self.checked = time.strftime("%H:%M:%S")
         self.fig = plt.figure(figsize=(16, 9))
         grid = GridSpec(4, 2, figure=self.fig, width_ratios=[1.15, 1], height_ratios=[1, 1, 1.15, 0.12], hspace=0.55, wspace=0.18,
                         left=0.04, right=0.98, top=0.93, bottom=0.07 if interactive else 0.04)
@@ -433,26 +434,47 @@ class Viewer:
         self.fig.canvas.draw_idle()
 
     def _set_live(self) -> None:
-        self.live = not self.live
+        self.live = bool(self.live_box.get_status()[0])
+        if self.live:  # follow the newest snapshot again, right away
+            self.iteration = None
+            self.draw()
+            self.fig.canvas.draw_idle()
 
     def _slider(self, value) -> None:
         index = int(value)
         if self.run.records:
             self.iteration = self.run.records[min(index, len(self.run.records) - 1)]["iter"]
             self.live = False
-            self.live_box.set_active(0) if self.live_box.get_status()[0] else None
+            if self.live_box.get_status()[0]:  # untick "live" without running its own callback (which would turn it back on)
+                self.live_box.eventson = False
+                self.live_box.set_active(0)
+                self.live_box.eventson = True
         self.draw()
         self.fig.canvas.draw_idle()
 
     def refresh(self) -> None:
         """Reload the files (live mode follows the newest snapshot)."""
         self.run.reload()
+        self.checked = time.strftime("%H:%M:%S")
         if self.live:
             self.iteration = None
         if self.interactive and self.run.records:
-            self.slider.valmax = max(len(self.run.records) - 1, 1)
+            last = len(self.run.records) - 1
+            self.slider.valmax = max(last, 1)
             self.slider.ax.set_xlim(0, self.slider.valmax)
+            if self.live:  # the handle follows the newest snapshot (without running the slider's own callback)
+                self.slider.eventson = False
+                self.slider.set_val(last)
+                self.slider.eventson = True
         self.draw()
+
+    def tick(self) -> None:
+        """One timer step. Never raises: a Tk timer whose callback raises is not rescheduled, which would freeze the window for good."""
+        try:
+            self.refresh()
+            self.fig.canvas.draw_idle()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[viewer] refresh failed ({type(exc).__name__}: {exc}); will retry")
 
     def draw(self) -> None:
         from matplotlib import pyplot as plt  # noqa: F401
@@ -483,7 +505,7 @@ class Viewer:
         if static:
             title = f"Network viewer: {name}   [static: {self.run.meta.get('source', 'no training data')}]"
         else:
-            title = f"Network viewer: {name}" + (f"   iteration {record['iter']}" if record else "") + ("   [live]" if self.live else "")
+            title = f"Network viewer: {name}" + (f"   iteration {record['iter']}" if record else "") + ("   [live]" if self.live else "") + f"   (checked {self.checked})"
         self.fig.suptitle(title, fontsize=10)
 
 
@@ -524,7 +546,7 @@ def main() -> None:
 
     viewer = Viewer(args.logdir, args.mode, args.side, args.iteration, interactive=True)
     timer = viewer.fig.canvas.new_timer(interval=int(args.interval * 1000))
-    timer.add_callback(lambda: (viewer.refresh(), viewer.fig.canvas.draw_idle()))
+    timer.add_callback(viewer.tick)
     timer.start()
     plt.show()
 

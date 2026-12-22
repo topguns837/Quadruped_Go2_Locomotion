@@ -146,6 +146,61 @@ class TestNeuronViewOfCnnAndRnn:
         assert any(t.get_text().startswith("RNN") for t in ax.texts)
 
 
+class TestLiveWindow:
+    """The window follows a run that is still writing: new snapshots show up, and a failed refresh never stops the timer."""
+
+    def grow(self, root, upto):
+        path = os.path.join(str(root), "probe", "probe.jsonl")
+        lines = self.all_lines
+        with open(path, "w") as f:
+            f.write("\n".join(lines[:upto]) + "\n")
+
+    def make(self, tmp_path, start=2):
+        run = write_run(tmp_path, depth_meta(), iters=(0, 25, 50, 75, 100, 125))
+        self.all_lines = open(os.path.join(run, "probe", "probe.jsonl")).read().splitlines()
+        self.grow(tmp_path, start)
+        return nv.Viewer(run, interactive=True)
+
+    def test_a_newer_snapshot_is_shown_and_the_slider_follows_it(self, tmp_path):
+        viewer = self.make(tmp_path)
+        assert "iteration 25" in viewer.fig._suptitle.get_text()
+        self.grow(tmp_path, 5)
+        viewer.tick()
+        assert "iteration 100" in viewer.fig._suptitle.get_text()
+        assert viewer.slider.val == 4 and viewer.live
+
+    def test_dragging_the_slider_turns_live_off_and_it_stays_off(self, tmp_path):
+        viewer = self.make(tmp_path, start=4)
+        viewer._slider(1)
+        assert not viewer.live and viewer.live_box.get_status() == [False]
+        self.grow(tmp_path, 6)
+        viewer.tick()
+        assert not viewer.live and "iteration 25" in viewer.fig._suptitle.get_text()
+
+    def test_ticking_live_again_catches_up(self, tmp_path):
+        viewer = self.make(tmp_path, start=4)
+        viewer._slider(1)
+        viewer.live_box.set_active(0)  # the user ticks "live"
+        assert viewer.live
+        viewer.tick()
+        assert "iteration 75" in viewer.fig._suptitle.get_text()
+
+    def test_a_failing_refresh_is_survived_and_the_next_one_works(self, tmp_path, capsys):
+        viewer = self.make(tmp_path)
+        real = viewer.run.reload
+        viewer.run.reload = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+        viewer.tick()  # must not raise: a Tk timer whose callback raises is never rescheduled
+        assert "boom" in capsys.readouterr().out
+        viewer.run.reload = real
+        self.grow(tmp_path, 4)
+        viewer.tick()
+        assert "iteration 75" in viewer.fig._suptitle.get_text()
+
+    def test_the_title_shows_when_the_files_were_last_checked(self, tmp_path):
+        viewer = self.make(tmp_path)
+        assert "checked" in viewer.fig._suptitle.get_text()
+
+
 class TestHeatmap:
     def test_rows_are_terms_and_columns_history_frames(self):
         group = mlp_meta()["layout"]["policy"]
