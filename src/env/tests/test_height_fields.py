@@ -292,6 +292,17 @@ class Gaps(unittest.TestCase):
                 z = make("gaps", d, seed)
                 self.assertTrue(np.all((z == 0.0) | (z <= -0.10 + 1e-9)), f"d={d} seed={seed}")
 
+    def test_more_gaps_and_a_smaller_clearance_make_a_denser_field(self):
+        """clearance_m + the counts decide the density; the defaults keep the old 0.40 m spacing."""
+        sparse = [(make("gaps", 1.0, s) < 0).mean() for s in SEEDS]
+        dense = [(make("gaps", 1.0, s, n_trenches=20, n_pits=24, clearance_m=0.25) < 0).mean() for s in SEEDS]
+        self.assertGreater(np.mean(dense), 1.3 * np.mean(sparse))
+        x, y = centre_coords()
+        pad = np.hypot(x, y) <= hf.PAD_M / 2
+        for s in SEEDS:  # the spawn pad stays flat
+            z = make("gaps", 1.0, s, n_trenches=20, n_pits=24, clearance_m=0.25)
+            self.assertTrue(np.all(z[pad] == 0.0))
+
     def test_gaps_differ_in_depth(self):
         values = np.unique(make("gaps", 1.0, 0))
         self.assertGreater(len(values), 2)

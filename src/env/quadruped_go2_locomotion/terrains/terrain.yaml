@@ -76,4 +76,4 @@ types:
     enabled: true
     weight: 10
     difficulty: [0.0, 1.0]
-    params: {width_m: [0.05, 0.25], depth_m: [0.10, 0.30]}
+    params: {width_m: [0.05, 0.25], depth_m: [0.20, 0.50], n_trenches: 14, n_pits: 16, clearance_m: 0.25}  # USER: gap density

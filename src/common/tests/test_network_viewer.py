@@ -133,6 +133,35 @@ def perceptive_meta():
     return meta
 
 
+def defm_meta():
+    """ActorCriticPerceptive with a frozen DeFM encoder in the observation term: the depth group is 192 features (not H*W pixels,
+    though the layout still carries the image size), and there are no depth_encoder layers."""
+    meta = perceptive_meta()
+    meta["layout"]["depth"]["width"] = 192
+    meta["layout"]["depth"]["terms"] = [{"name": "depth", "start": 0, "width": 192, "history": 1}]
+    meta["layers"] = [la for la in meta["layers"] if la["group"] != "depth_encoder"]
+    return meta
+
+
+class TestDefmFeatures:
+    def test_the_feature_group_feeds_visual_proj_not_the_actor_mlp(self):
+        stages = nv.side_stages(defm_meta(), "actor")
+        names = {i: s.get("layer") for i, s in enumerate(stages)}
+        edges = nv._chain(stages)
+        proj = next(i for i, n in names.items() if n == "visual_proj.0")
+        mlp = next(i for i, n in names.items() if n == "actor.0")
+        assert (1, proj) in edges and (1, mlp) not in edges  # the picture group
+        assert (0, mlp) in edges  # proprio still goes straight to the MLP
+        assert stages[1]["image"] is None and "frozen encoder features" in stages[1]["label"]
+
+    @pytest.mark.parametrize("mode", ["block", "neuron"])
+    def test_it_renders(self, tmp_path, mode):
+        run = write_run(tmp_path, fix_sample_columns(defm_meta()))
+        out = tmp_path / "view.png"
+        nv.render_png(run, str(out), mode=mode, side="actor")
+        assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and out.stat().st_size > 5000
+
+
 class TestPerceptiveLayout:
     def test_pipeline_order_and_critic_without_memory(self):
         layers = [s["layer"] for s in nv.side_stages(perceptive_meta(), "actor") if s.get("layer")]

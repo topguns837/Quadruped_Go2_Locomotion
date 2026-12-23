@@ -270,12 +270,12 @@ class SizeCheckTests(unittest.TestCase):
     """The last line of defence, e.g. for a checkpoint copied away from its settings."""
 
     def check(self, obs_dims, groups):
-        original = pi.checkpoint_dims
-        pi.checkpoint_dims = lambda path: (47, 50)
+        original = pi.checkpoint_dims, pi.checkpoint_picture
+        pi.checkpoint_dims, pi.checkpoint_picture = lambda path: (47, 50), lambda path: None
         try:
             return pi.dimension_error("model_1.pt", obs_dims, groups)
         finally:
-            pi.checkpoint_dims = original
+            pi.checkpoint_dims, pi.checkpoint_picture = original
 
     def test_matching_sizes_pass(self):
         groups = {"policy": ["policy"], "critic": ["critic"]}
@@ -304,6 +304,62 @@ class SizeCheckTests(unittest.TestCase):
         groups = {"policy": ["policy"], "critic": ["critic"]}
         message = self.check({"policy": (288,), "critic": (50,)}, groups)
         self.assertIn("288", message)
+
+
+@unittest.skipIf(torch is None, "torch not available on this interpreter")
+class DepthPolicySizeTests(unittest.TestCase):
+    """A depth policy's actor MLP reads proprio + the GRU output, not the sum of the observation groups (play.py --terrain on Train C)."""
+
+    GROUPS = {"policy": ["policy", "depth"], "critic": ["critic", "terrain"]}
+
+    def saved(self, tmp, features=192, cnn=False, hidden=64, proprio=47, critic=245):
+        state = {
+            "actor.0.weight": torch.zeros(256, proprio + hidden),
+            "critic.0.weight": torch.zeros(256, critic),
+            "memory_a.rnn.weight_hh_l0": torch.zeros(3 * hidden, hidden),
+            "visual_proj.0.weight": torch.zeros(128, 64 if cnn else features),
+        }
+        if cnn:
+            state["depth_encoder.head.1.weight"] = torch.zeros(64, 10)
+        path = os.path.join(tmp, "model_1.pt")
+        torch.save({"model_state_dict": state}, path)
+        return path
+
+    def test_reads_the_gru_size_and_the_feature_width(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(pi.checkpoint_picture(self.saved(tmp)), (64, 192))
+            self.assertEqual(pi.checkpoint_picture(self.saved(tmp, cnn=True)), (64, None))  # its own CNN: raw pixels in
+
+    def test_a_plain_mlp_has_no_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "model_1.pt")
+            torch.save({"model_state_dict": {"actor.0.weight": torch.zeros(4, 47), "critic.0.weight": torch.zeros(4, 50)}}, path)
+            self.assertIsNone(pi.checkpoint_picture(path))
+
+    def test_features_policy_fits_proprio_plus_gru_not_proprio_plus_features(self):
+        dims = {"policy": (47,), "depth": (192,), "critic": (50,), "terrain": (195,)}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(pi.dimension_error(self.saved(tmp), dims, self.GROUPS))  # 47 + 64 = 111, not 47 + 192
+
+    def test_cnn_policy_reads_raw_pixels(self):
+        dims = {"policy": (47,), "depth": (6360,), "critic": (50,), "terrain": (195,)}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(pi.dimension_error(self.saved(tmp, cnn=True), dims, self.GROUPS))
+
+    def test_wrong_feature_width_names_the_encoder_switch(self):
+        dims = {"policy": (47,), "depth": (6360,), "critic": (50,), "terrain": (195,)}  # raw pixels, but the model reads DeFM features
+        with tempfile.TemporaryDirectory() as tmp:
+            message = pi.dimension_error(self.saved(tmp), dims, self.GROUPS)
+        self.assertIn("192", message)
+        self.assertIn("env.depth.encoder", message)
+
+    def test_wrong_proprio_width_is_still_an_error(self):
+        dims = {"policy": (288,), "depth": (192,), "critic": (50,), "terrain": (195,)}
+        with tempfile.TemporaryDirectory() as tmp:
+            message = pi.dimension_error(self.saved(tmp), dims, self.GROUPS)
+        self.assertIn("111", message)
+        self.assertIn("288", message + "288")  # built width is proprio 288 + gru 64 = 352
+        self.assertIn("352", message)
 
 
 @unittest.skipIf(torch is None, "torch not available on this interpreter")

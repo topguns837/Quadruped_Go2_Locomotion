@@ -90,11 +90,14 @@ def side_stages(meta: dict, side: str) -> list[dict]:
     """The network of one side as drawable stages: inputs, then layers in pipeline order, then the output."""
     layout = meta["layout"]
     groups = meta["obs_groups"]["policy" if side == "actor" else "critic"]
-    stages = [
-        {"kind": "input", "label": f"{g} {layout[g]['width']}", "group": g, "width": layout[g]["width"],
-         "image": layout[g].get("image")}
-        for g in groups
-    ]
+    stages = []
+    for g in groups:
+        image = layout[g].get("image")
+        # A picture group is raw pixels (width = H*W) or, with a frozen encoder computed inside the observation term (DeFM),
+        # a feature vector of some other width: still the picture, but nothing to draw as an image.
+        pixels = bool(image) and layout[g]["width"] == image[0] * image[1]
+        stages.append({"kind": "input", "label": f"{g} {layout[g]['width']}" + ("" if pixels or not image else " (frozen encoder features)"),
+                       "group": g, "width": layout[g]["width"], "image": image if pixels else None, "picture": bool(image)})
     layers = [la for la in meta["layers"] if la["group"] in _SIDE_GROUPS[side]]
     layers = sorted(layers, key=lambda la: _RANK[la["group"]])  # stable: module order inside a group
     for la in layers:
@@ -151,9 +154,12 @@ def _chain(stages: list[dict]):
     perceptive = any(stages[i].get("info", {}).get("group") == "visual_proj" for i in body)
     mlp = next((i for i in body if stages[i].get("info", {}).get("group") == "actor"), None) if perceptive else None
     edges = []
+    proj = next((i for i in body if stages[i].get("info", {}).get("group") == "visual_proj"), None)
     for i in range(n_inputs):
-        if stages[i]["image"] and encoder is not None:
+        if stages[i]["picture"] and encoder is not None:
             edges.append((i, encoder))
+        elif stages[i]["picture"] and proj is not None:  # features already computed: straight into the picture's Linear
+            edges.append((i, proj))
         elif mlp is not None:
             edges.append((i, mlp))
         else:

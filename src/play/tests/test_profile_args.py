@@ -81,6 +81,43 @@ class Depth(unittest.TestCase):
         self.assertEqual([a for a in out if "pitch_deg" in a], ["env.depth.mount.pitch_deg=30"])
 
 
+class Network(unittest.TestCase):
+    """The network class and the groups its actor reads are in the profile, not in the checkpoint's params/env.yaml."""
+
+    def profile(self, extra: str) -> str:
+        f = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        with f:
+            f.write("experiment_name: e\nrun_dir: r\nnum_phases: 1\n" + extra + "phases: [{name: a, iterations: 1}]\n")
+        return f.name
+
+    def test_policy_class_encoder_and_actor_groups_are_forwarded(self):
+        path = self.profile(
+            "perception: {sensor: d435_front}\noverrides:\n  agent.policy.class_name: ActorCriticPerceptive\n"
+            "  agent.policy.encoder: features\n  agent.obs_groups.policy: [policy, depth]\n"
+        )
+        out = pa.expand(["--profile", path])
+        self.assertIn("agent.policy.class_name=ActorCriticPerceptive", out)
+        self.assertIn("agent.policy.encoder=features", out)
+        self.assertTrue(any(a.startswith("agent.obs_groups.policy=") and "depth" in a for a in out), out)
+
+    def test_the_teacher_gets_the_heightmap_in_its_actor_without_a_camera(self):
+        path = self.profile("overrides:\n  agent.obs_groups.policy: [policy, terrain]\n")
+        out = pa.expand(["--profile", path])
+        self.assertTrue(any(a.startswith("agent.obs_groups.policy=") and "terrain" in a for a in out), out)
+        self.assertFalse([a for a in out if a.startswith("env.depth.")])
+
+    def test_training_settings_are_not_forwarded(self):
+        path = self.profile("overrides:\n  agent.algorithm.learning_rate: 0.001\n  agent.obs_groups.critic: [critic, terrain]\n")
+        out = pa.expand(["--profile", path])
+        self.assertFalse([a for a in out if a.startswith(("agent.algorithm.", "agent.obs_groups.critic"))], out)
+
+    def test_a_user_override_wins(self):
+        path = self.profile("overrides:\n  agent.policy.encoder: features\n")
+        out = pa.expand(["--profile", path, "agent.policy.encoder=small_cnn"])
+        self.assertEqual([a for a in out if "agent.policy.encoder" in a], ["agent.policy.encoder=small_cnn"])
+
+
 class Errors(unittest.TestCase):
     def test_unknown_profile(self):
         with self.assertRaisesRegex(pa.ProfileArgError, "no_such_profile"):

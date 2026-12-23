@@ -329,6 +329,44 @@ isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Play --num_envs 1 -
 - The eval also gives MuJoCo the saved settings (written to `mujoco_config.yaml` in the output folder), unless you pass
   `--mujoco_config`.
 
+**Rough terrain and the depth camera.** The `Rough` and `Rough-Vision` play tasks (`Quadruped-Locomotion-Go2-Rough[-Vision]-Play`)
+have the tile grid of [`terrain.yaml`](src/env/quadruped_go2_locomotion/terrains/terrain.yaml): a column is a terrain type, a
+row its difficulty (0 easiest). `--terrain` puts every robot on a type and keeps it there. A depth policy (small CNN or
+DeFM features, GRU, iter4 MLP) plays like any other: the actor is loaded without its critic.
+
+```bash
+# which names --terrain accepts for this task's terrain mix (starts Isaac for a few seconds, then exits)
+isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Play --list_terrains
+
+# a depth policy on the gaps, robots spread over difficulty rows 0..9, live depth window, heightmap points drawn
+isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Play --num_envs 10 \
+  --checkpoint logs/rsl_rl/go2_rough_c_iter4_defm/run_rough_c_iter4_defm \
+  --terrain gaps --camera_feed
+
+# the same on one difficulty row only, the RTX camera (also gives RGB), no heightmap points, with a command slider
+isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Vision-Play --num_envs 4 \
+  --checkpoint logs/rsl_rl/go2_rough_c_iter4_defm/run_rough_c_iter4_defm \
+  --terrain steps_up --terrain_row 7 --camera_feed env.depth.backend=rtx --no_heightmap --manual_commands
+
+# a blind policy or the privileged teacher on the Rough task; --show_heightmap draws what the teacher reads
+isaaclab -p src/play/play.py --task=Quadruped-Locomotion-Go2-Rough-Play --num_envs 8 \
+  --checkpoint logs/rsl_rl/go2_rough_teacher_iter4/run_rough_teacher_iter4 \
+  --terrain smooth_slope --show_heightmap "agent.obs_groups.policy=[policy,terrain]"
+```
+
+| Flag | Meaning |
+|---|---|
+| `--terrain NAME` | A shape (`steps` = `steps_up` and `steps_down`) or an exact label (`steps_up`); see `--list_terrains`. Robots stay on it when they reset. |
+| `--terrain_row N` | With `--terrain`: all robots on difficulty row N. Without it the robots are spread evenly over all rows (4 robots: rows 0, 3, 6, 9). |
+| `--list_terrains` | Print the valid names and the number of rows, then exit. |
+| `--show_heightmap` / `--no_heightmap` | Draw the sample points of the privileged heightmap under robot 0 (blue = ground lower than a normal stance expects, green = level, red = higher). On by default in the `-Vision-Play` task, off in `-Rough-Play`. They are the critic's (and the teacher's) input; a student policy does not read them. |
+| `--camera_feed` | The live depth window (see `src/common/camera_viewer.py`); `env.depth.backend=rtx` adds RGB. |
+| `--zero_depth`, `--shuffle_depth`, `--ablate_group G` | Diagnostics: replace the depth (or any observation group) to see whether the policy uses it. |
+
+- A policy whose actor reads the heightmap (the teacher) needs `"agent.obs_groups.policy=[policy,terrain]"` on the command line.
+- A depth policy is not exported to `policy.pt`/`policy.onnx` yet (the JIT/ONNX exporter does not know the CNN + GRU actor); play prints a line saying so.
+- The robots use the checkpoint's own camera and gains (`params/env.yaml`), as for every model.
+
 To compare Isaac and MuJoCo tracking for a checkpoint on a seeded random command schedule, use the sim2sim eval in
 step 4 (`run_sim2sim_eval.sh`).
 

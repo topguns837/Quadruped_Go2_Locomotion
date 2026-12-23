@@ -21,6 +21,7 @@ import model_paths  # isort: skip
 import policy_interface  # isort: skip
 import policy_manifest  # isort: skip
 import profile_args  # isort: skip
+import terrain_play  # isort: skip
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
@@ -117,6 +118,45 @@ parser.add_argument(
 )
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
+parser.add_argument(
+    "--zero_depth", action="store_true", default=False,
+    help="Diagnostic: blank the depth observation group before the policy sees it. Compare with a normal run to see whether the "
+    "policy uses the camera at all. See also --shuffle_depth, the control for it.",
+)
+parser.add_argument(
+    "--shuffle_depth", action="store_true", default=False,
+    help="Diagnostic: give every robot another robot's depth image/features (keeps the values in the normal range, breaks the "
+    "link to the robot's own terrain). A policy that uses depth gets worse; one that ignores it does not.",
+)
+parser.add_argument(
+    "--ablate_group", type=str, default=None,
+    help="With --zero_depth / --shuffle_depth: which observation group to replace (default: the policy's depth group). "
+    "Use `--ablate_group terrain` on a privileged teacher to test whether it uses the heightmap (zero = 'the ground is where a "
+    "normal stance expects it').",
+)
+parser.add_argument(
+    "--terrain", type=str, default=None,
+    help="Rough tasks: put every robot on this terrain type and keep it there (a shape such as `steps` = all its variants, or an "
+    "exact label such as `steps_up`; `--list_terrains` prints them). Robots are spread over the difficulty rows unless "
+    "--terrain_row is given.",
+)
+parser.add_argument(
+    "--terrain_row", type=int, default=None,
+    help="With --terrain: put every robot on this difficulty row (0 = easiest) instead of spreading them over all rows.",
+)
+parser.add_argument(
+    "--list_terrains", action="store_true", default=False,
+    help="Print the names --terrain accepts for this task's terrain mix and exit (still starts Isaac Sim for a few seconds).",
+)
+parser.add_argument(
+    "--show_heightmap", action="store_true", default=False,
+    help="Draw the sample points of the privileged terrain heightmap under robot 0 (blue = ground lower than a normal stance "
+    "expects, green = level, red = higher). On by default in the -Rough-Vision-Play task.",
+)
+parser.add_argument(
+    "--no_heightmap", action="store_true", default=False,
+    help="Do not draw the heightmap sample points (they are on by default in the -Rough-Vision-Play task).",
+)
 # append live camera window arguments
 cli_args.add_camera_feed_args(parser)
 # append AppLauncher cli args
@@ -180,6 +220,8 @@ import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import quadruped_go2_locomotion  # noqa: F401
+from quadruped_go2_locomotion.agents.actor_critic_depth import register_with_runner
+from quadruped_go2_locomotion.terrains import terrain_config as tcfg
 
 
 def _manual_command_file_poll_loop(cmd_term, path: str, poll_interval: float = 0.1):
@@ -263,6 +305,37 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
 
+    # the Rough tasks have a tile grid (terrain.yaml / the profile's terrain file): --terrain picks tiles of it
+    terrain_mix = None
+    if getattr(env_cfg, "terrain_config", None) is not None:
+        terrain_mix = tcfg.load(env_cfg.terrain_config)
+    if args_cli.list_terrains:
+        if terrain_mix is None:
+            raise SystemExit(f"{args_cli.task} has no terrain grid; use a Quadruped-Locomotion-Go2-Rough[-Vision]-Play task.")
+        print(f"[INFO] --terrain accepts: {', '.join(terrain_play.available_names(terrain_mix.columns))}")
+        print(f"[INFO] difficulty rows 0..{terrain_mix.rows - 1} (--terrain_row N pins one)")
+        return
+    terrain_tiles = None
+    if args_cli.terrain is not None:
+        if terrain_mix is None:
+            raise SystemExit(f"--terrain needs a Rough task (Quadruped-Locomotion-Go2-Rough[-Vision]-Play); {args_cli.task} has no terrain grid.")
+        try:
+            terrain_cols = terrain_play.resolve_terrain(args_cli.terrain, terrain_mix.columns)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        if args_cli.terrain_row is not None and not 0 <= args_cli.terrain_row < terrain_mix.rows:
+            raise SystemExit(f"--terrain_row {args_cli.terrain_row} is outside the grid (rows 0..{terrain_mix.rows - 1})")
+        terrain_rows = [args_cli.terrain_row] if args_cli.terrain_row is not None else list(range(terrain_mix.rows))
+        terrain_tiles = terrain_play.spread_assignment(terrain_cols, terrain_rows, env_cfg.scene.num_envs)
+        env_cfg.curriculum.terrain_levels = None  # robots stay on the tiles chosen here
+    # heightmap sample points: on in the vision play task unless asked off, off elsewhere unless asked on
+    if getattr(env_cfg.observations, "terrain", None) is not None:
+        show = args_cli.show_heightmap or (not args_cli.no_heightmap and "Vision" in args_cli.task)
+        env_cfg.observations.terrain.heightmap.params["show_markers"] = bool(show) and not args_cli.no_heightmap
+        env_cfg.observations.terrain.heightmap.params["marker_envs"] = min(env_cfg.scene.num_envs, 16)  # every robot's points
+        if show and not args_cli.no_heightmap:
+            print("[INFO] heightmap markers on: 6 cm balls on the ground under each robot (blue lower, green level, red higher)")
+
     # which checkpoint: the latest committed model unless a file, directory or logs/ run is asked for (model_paths.py)
     if args_cli.use_pretrained_checkpoint:
         resume_path = get_published_pretrained_checkpoint("rsl_rl", train_task_name)
@@ -330,6 +403,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         policy_interface.exit_with_error(mismatch)
 
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+    # the depth policies are not RSL-RL classes: let the runner find them by name (as train.py does)
+    register_with_runner()
     # load previously trained model
     if agent_cfg.class_name == "OnPolicyRunner":
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
@@ -347,6 +422,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
+    if args_cli.zero_depth or args_cli.shuffle_depth:
+        policy = policy_interface.ablate_depth(
+            policy, args_cli.ablate_group or agent_cfg.to_dict()["policy"].get("depth_group", "depth"),
+            "zero" if args_cli.zero_depth else "shuffle",
+        )
+        print(f"[INFO] ablation of group {args_cli.ablate_group or 'depth'}: the policy sees {'zeros' if args_cli.zero_depth else 'another robot'}'s values")
 
     # extract the neural network module
     # we do this in a try-except to maintain backwards compatibility.
@@ -365,17 +446,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     else:
         normalizer = None
 
-    # export policy to onnx/jit
-    export_model_dir = os.path.join(log_dir, "exported")
-    export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
-    export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
-    depth_cfg = getattr(env_cfg, "depth", None)
-    policy_manifest.write(
-        os.path.join(export_model_dir, "policy.pt"),
-        checkpoint=os.path.basename(resume_path),
-        depth=depth_cfg.to_dict() if depth_cfg is not None else None,
-        git_commit=policy_manifest.git_commit(),
-    )
+    # export policy to onnx/jit. Isaac Lab's exporter only knows a plain actor (and an RNN over all of its inputs): a depth policy
+    # (CNN/features -> GRU -> [proprio | h] -> MLP) would export wrongly, so it is skipped until the deploy path exists.
+    if getattr(policy_nn, "depth_group", None) is not None:
+        print("[INFO] export skipped: the depth policy is not supported by the JIT/ONNX exporter yet")
+    else:
+        export_model_dir = os.path.join(log_dir, "exported")
+        export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
+        export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
+        depth_cfg = getattr(env_cfg, "depth", None)
+        policy_manifest.write(
+            os.path.join(export_model_dir, "policy.pt"),
+            checkpoint=os.path.basename(resume_path),
+            depth=depth_cfg.to_dict() if depth_cfg is not None else None,
+            git_commit=policy_manifest.git_commit(),
+        )
 
     if args_cli.manual_commands:
         cmd_term = env.unwrapped.command_manager.get_term("base_velocity")
@@ -461,6 +546,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         live_plot_target_height = env_cfg.rewards.height_penalty.params["target_height"]
 
     dt = env.unwrapped.step_dt
+
+    # --terrain: move every robot onto its chosen tile, then reset so they actually start there
+    if terrain_tiles is not None:
+        levels, types = terrain_tiles
+        terrain_play.place_envs(env.unwrapped, levels, types)
+        env.reset()
+        labels = terrain_play.column_labels(terrain_mix)
+        shown = sorted({(levels[i], labels[types[i]]) for i in range(len(levels))})
+        print(f"[INFO] --terrain {args_cli.terrain}: {len(levels)} robots on {sorted({lab for _, lab in shown})}, "
+              f"rows {sorted({r for r, _ in shown})}")
 
     # reset environment
     obs = env.get_observations()

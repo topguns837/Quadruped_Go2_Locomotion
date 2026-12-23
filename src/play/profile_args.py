@@ -5,7 +5,10 @@
 
 """``play.py --profile <name>``: expand a training profile into the arguments play already takes.
 
-The profile supplies the task, its run folder as the checkpoint and, for a depth profile, the camera overrides.
+The profile supplies the task, its run folder as the checkpoint and, for a depth profile, the camera overrides. It also hands over
+the keys that decide which network class is built and which observation groups its actor reads (``agent.policy.*``,
+``agent.obs_groups.policy``: ``ActorCriticPerceptive``, ``encoder: features``, ``[policy, terrain]`` for the teacher); the
+checkpoint's ``params/env.yaml`` records the environment only, so nothing else would tell play how to build the network.
 Everything else about the policy's input comes from the run's recorded ``params/env.yaml`` (policy_interface.py).
 Nothing outside the standard library is imported until ``--profile`` is actually used.
 """
@@ -62,12 +65,10 @@ def expand(argv: list[str]) -> list[str]:
     selected = any(_has(rest, f) for f in _CHECKPOINT_FLAGS) or _has(rest, "agent.experiment_name")
     if not selected:
         added += ["--checkpoint", os.path.join(_REPO, "logs", "rsl_rl", profile.experiment_name, profile.run_dir)]
+    given = {a.split("=", 1)[0].lstrip("+~") for a in rest}
+    last = tp.effective_overrides(profile, len(profile.phases) - 1)
     if profile.perception:
-        given = {a.split("=", 1)[0].lstrip("+~") for a in rest}
-        camera = {
-            k: v
-            for k, v in tp.effective_overrides(profile, len(profile.phases) - 1).items()
-            if k.startswith("env.depth.") and k not in given
-        }
-        added += tp.format_overrides(camera)
+        added += tp.format_overrides({k: v for k, v in last.items() if k.startswith("env.depth.") and k not in given})
+    network = {k: v for k, v in last.items() if (k.startswith("agent.policy.") or k == "agent.obs_groups.policy") and k not in given}
+    added += tp.format_overrides(network)
     return added + rest

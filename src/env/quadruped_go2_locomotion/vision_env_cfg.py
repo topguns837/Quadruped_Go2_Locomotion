@@ -109,6 +109,9 @@ class DepthCfg:
     show_rgb: bool = False
     # Make the depth the policy sees look like a D435's (mdp/depth_sensor.py). On in training; Play and eval turn it off.
     add_noise: bool = True
+    # What the actor's ``depth`` group holds: "raw" = the image flattened to H*W metres (a CNN in the policy reads it), "defm" =
+    # the 192 features of the frozen DeFM EfficientNet-B0 computed inside the observation term (needs agent.policy.encoder=features).
+    encoder: str = "raw"
     mount: MountCfg = MountCfg()
     intrinsics: IntrinsicsCfg = IntrinsicsCfg()
     image: ImageCfg = ImageCfg()
@@ -162,12 +165,21 @@ class DepthObsCfg(ObsGroup):
         self.enable_corruption = False
 
 
+@configclass
+class DefmDepthObsCfg(DepthObsCfg):
+    """``depth`` group of 192 frozen-DeFM features per env (``env.depth.encoder: defm``)."""
+
+    depth = ObsTerm(func=mdp.DefmDepthFeature, params={"sensor_cfg": SceneEntityCfg("depth_camera")})
+
+
 def finalize_cfg(env_cfg):
     """Derive the camera, and its model if shown, from ``env_cfg.depth``, and add the ``depth`` observation group.
     Idempotent; returns ``env_cfg``."""
     camera = build_camera_cfg(env_cfg.depth)
     if getattr(env_cfg.observations, "depth", None) is None:
-        env_cfg.observations.depth = DepthObsCfg()
+        if env_cfg.depth.encoder not in ("raw", "defm"):
+            raise ValueError(f"env.depth.encoder must be 'raw' or 'defm' (got {env_cfg.depth.encoder!r})")
+        env_cfg.observations.depth = DefmDepthObsCfg() if env_cfg.depth.encoder == "defm" else DepthObsCfg()
     env_cfg.scene.depth_camera = camera
     env_cfg.scene.depth_camera_model = None
     if env_cfg.depth.show_model:

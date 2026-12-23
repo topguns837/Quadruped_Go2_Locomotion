@@ -1,0 +1,159 @@
+# Training profile: rough_teacher_iter4 -- the PRIVILEGED TEACHER for depth distillation (docs/teacher_training_plan.md).
+#
+# This is rough_b_iter4 plus ONE line: `agent.obs_groups.policy: [policy, terrain]` routes the terrain heightmap into the ACTOR too
+# (B put it only in the critic). The stock ActorCritic then sizes the actor to 47 proprio + 195 terrain = 242 inputs, and the iter4
+# warm start zero-pads actor.0 (47->242) and critic.0 (50->245). No camera (Rough task), so it trains fast at 2048 envs.
+# The teacher is NEVER deployed; only its actions are distilled into the depth student later.
+#
+# SCAFFOLD: the network, recipe (kp40/kd0.8, 47-proprio, iter4 rewards), warm start and the privileged-actor wiring are set.
+# Everything marked "USER:" / "# USER" (terrain per phase, phase lengths, forces, curriculum thresholds) is a proposal to set
+# before the real run. Keep the phase lengths and terrain the same as rough_c_iter4 so the student imitates on matching states.
+#   bash src/training/train.sh --profile rough_teacher_iter4 --dry_run   # print the per-phase commands only
+#   bash src/training/train.sh --profile rough_teacher_iter4             # real run (headless)
+# Gate (critical): eval_terrain.py must show this teacher clearly beating the blind A/B baseline on gaps and steps before any
+# student distillation -- if perfect perception can't cross gaps, the problem is reward/curriculum/DR, not the camera.
+
+num_phases: 2
+
+experiment_name: go2_rough_teacher_iter4
+run_dir: run_rough_teacher_iter4
+task: Quadruped-Locomotion-Go2-Rough
+num_envs: 2048
+seed: 20261221   # explicit and shared by rough_a / rough_b / rough_c
+
+dashboard: true
+viewer: true
+dashboard_output: /tmp/dashboard.png
+
+probe: {every: 25}
+
+# Fresh runs start from iter4 (agents/warm_start.py): its MLP layers are copied, the first layers widened with zero columns, so
+# iteration 0 acts exactly like iter4. A resume ignores this block. difficulty_scale 0.0 = the DR ramp starts from nothing.
+# NO freeze: the teacher must learn the terrain columns from iteration 0 (and the stock ActorCritic has no freeze machinery).
+warm_start:
+  checkpoint: models/11_18_26_iter4_realistic/model_24999.pt
+  difficulty_scale: 0.0
+
+# Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
+overrides:
+  # --- network input and actuator model: what makes this the 47-input, kp40/kd0.8 policy ---
+  env.observations.policy.history_length: 1
+  env.observations.critic.history_length: 1
+  env.observations.policy.velocity_commands.params.command_dim: 5
+  env.observations.critic.velocity_commands.params.command_dim: 5
+  env.commands.base_velocity.ranges.height: [0.337, 0.337]
+  env.observations.policy.joint_vel.params.noise_amp: 1.5
+  env.observations.policy.joint_vel.params.cutoff_hz: 0.0
+  env.scene.robot.actuators.hip_thigh.stiffness: 40.0
+  env.scene.robot.actuators.calves.stiffness: 40.0
+  env.scene.robot.actuators.hip_thigh.damping: 0.8
+  env.scene.robot.actuators.calves.damping: 0.8
+
+  # --- disturbances / domain randomisation (EventCfg); magnitudes curriculum-scaled by env.difficulty_scale ---
+  env.events.push_robot_force.params.max_force: 15.0
+  env.events.push_robot_force.params.max_torque: 2.0
+  env.events.push_robot.params.max_velocity: 0.5
+  env.events.robot_mass.params.max_abs_kg: 2.0
+  env.events.robot_com.params.max_xyz: [0.06, 0.05, 0.08]
+  env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]
+  env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]
+  env.events.joint_armature.params.armature_distribution_params: [0.75, 1.5]
+  env.events.joint_friction.params.friction_distribution_params: [0.0, 0.1]
+  env.events.physics_material.params.static_friction_range: [0.5, 1.2]
+  env.events.physics_material.params.dynamic_friction_range: [0.4, 1.0]
+
+  # --- difficulty curriculum (CurriculumCfg.difficulty) ---
+  env.curriculum.difficulty.params.step: 0.025
+  # USER: the A/B runs never ramped the DR difficulty on Rough (time-out fraction ~0.6 < 0.8). 0.55 is a proposal, set it yourself.
+  env.curriculum.difficulty.params.up_thresh: 0.55
+  env.curriculum.difficulty.params.down_thresh: 0.4
+  env.curriculum.difficulty.params.dwell_steps: 6000
+  env.curriculum.difficulty.params.settle_steps: 2000
+  env.curriculum.difficulty.params.min_episodes: 500
+
+  # --- reward weights (RewardsCfg) -- the full set (same as B/C) ---
+  env.rewards.track_lin_vel_xy_exp.weight: 6.0
+  env.rewards.track_lin_vel_xy_broad.weight: 4.0
+  env.rewards.track_ang_vel_z_exp.weight: 1.2
+  env.rewards.track_ang_vel_z_broad.weight: 0.8
+  env.rewards.standing_when_commanded.weight: -4.0
+  env.rewards.track_ang_vel_deficit.weight: -0.5
+  env.rewards.track_pitch_exp.weight: 3.0
+  env.rewards.track_lean_exp.weight: 3.0
+  env.rewards.lin_vel_z_l2.weight: -2.0
+  env.rewards.ang_vel_xy_l2.weight: -0.05
+  env.rewards.dof_torques_l2.weight: -3.0e-5
+  env.rewards.dof_acc_l2.weight: -5.0e-7
+  env.rewards.action_rate_l2.weight: -0.03
+  env.rewards.dof_vel_l2.weight: -1.0e-4
+  env.rewards.action_jerk_l2.weight: -0.03
+  env.rewards.joint_torque_rate_l2.weight: -1.0e-3
+  env.rewards.is_alive.weight: 2.0
+  env.rewards.termination_penalty.weight: -750.0
+  env.rewards.undesired_contacts.weight: -1.0
+  env.rewards.undesired_contacts_arm.weight: -1.0
+  env.rewards.height_penalty.weight: -15.0
+  env.rewards.hip_crossing.weight: -0.5
+  env.rewards.foot_sliding.weight: -1.0
+  env.rewards.gait_coordination.weight: 1.0
+  env.rewards.stand_still.weight: 5.0
+  env.rewards.foot_lift.weight: 0.5
+  env.rewards.dof_pos_limits.weight: -1.0
+  env.rewards.joint_deviation.weight: -0.005
+
+  # --- terminations added on Rough (same as B/C); both end the episode as a fall (-750) ---
+  env.terminations.foot_stuck.params.grace_steps: 50         # USER: grace period before a wedged leg ends the episode
+  env.terminations.foot_stuck.params.terminate: true         # USER: false = measure only
+  env.terminations.foot_stuck.params.depth_below_m: 0.05     # USER
+  env.terminations.foot_stuck.params.max_foot_speed: 0.1     # USER
+  env.terminations.foot_stuck.params.min_command: 0.1        # USER
+  env.terminations.toppled.params.tilt_cos: -0.5             # USER
+  env.terminations.toppled.params.force_threshold: 1.0       # USER
+
+  # --- commands (CommandsCfg.base_velocity) -- forward-biased to MATCH the student's forward-only camera ---
+  env.commands.base_velocity.rel_standing_envs: 0.2
+  env.commands.base_velocity.resampling_time_range: [10.0, 10.0]
+  env.commands.base_velocity.rel_low_speed_envs: 0.35
+  env.commands.base_velocity.low_speed_max: 0.3
+  env.commands.base_velocity.ranges.lin_vel_x: [-0.4, 1.0]   # USER: forward-biased, the student's D435 only looks forward
+  env.commands.base_velocity.ranges.lin_vel_y: [-0.6, 0.6]   # USER: less strafing
+  env.commands.base_velocity.ranges.ang_vel_z: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.ang_pos_x: [-0.3, 0.3]   # lean
+  env.commands.base_velocity.ranges.ang_pos_y: [-0.6, 0.6]   # pitch
+
+  # --- agent / PPO (rsl_rl_ppo_cfg) ---
+  agent.algorithm.learning_rate: 1.0e-3
+  agent.algorithm.gamma: 0.99
+  agent.algorithm.lam: 0.95
+  agent.algorithm.entropy_coef: 0.0075
+  agent.algorithm.clip_param: 0.2
+  agent.algorithm.value_loss_coef: 0.5
+  agent.algorithm.desired_kl: 0.01
+  agent.algorithm.num_learning_epochs: 5
+  agent.algorithm.num_mini_batches: 4
+  agent.save_interval: 100
+
+  # --- PRIVILEGED TEACHER: the heightmap goes into BOTH the actor and the critic (B put it only in the critic). ---
+  # This one extra line on `policy` is the entire difference from rough_b_iter4.
+  agent.obs_groups.policy: [policy, terrain]
+  agent.obs_groups.critic: [critic, terrain]
+
+phases:
+  # Phase 1 -- easier terrain, mild forces. USER: terrain, forces, iteration budget (keep equal to rough_c_iter4's).
+  - name: clean
+    terrain: rough_terrain_phase_1   # USER: the easier mix; same tile grid as terrain.yaml
+    iterations: 10000      # USER
+    batched: true
+    batch_iterations: 2000
+    overrides:
+      env.events.push_robot_force.params.max_force: 5.0     # USER
+      env.events.push_robot_force.params.max_torque: 1.0    # USER
+      env.curriculum.difficulty.params.step: 0.05           # USER
+
+  # Phase 2 -- the full randomisation and forces of the baseline above, on the rougher terrain.
+  - name: realistic
+    terrain: terrain   # USER: the full mix, terrains/terrain.yaml
+    iterations: 15000      # USER
+    batched: true
+    batch_iterations: 2000
+    overrides: {}

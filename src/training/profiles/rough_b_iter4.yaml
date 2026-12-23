@@ -106,13 +106,26 @@ overrides:
   env.rewards.dof_pos_limits.weight: -1.0
   env.rewards.joint_deviation.weight: -0.005
 
+  # --- terminations added on Rough (rough_env_cfg.apply_ground_rewards); both end the episode as a fall (-750) ---
+  # foot_stuck: a foot more than depth_below_m under the ground around it, nearly still (< max_foot_speed m/s) while a walk of at
+  # least min_command m/s is commanded. The GRACE PERIOD is grace_steps control steps (50 = 1 s at 50 Hz) of that in a row, the time
+  # the policy gets to free the leg itself. terminate: false only logs it (Episode_Termination/foot_stuck stays 0).
+  env.terminations.foot_stuck.params.grace_steps: 50         # USER: grace period before a wedged leg ends the episode
+  env.terminations.foot_stuck.params.terminate: true         # USER: false = measure only (A/B baseline)
+  env.terminations.foot_stuck.params.depth_below_m: 0.05     # USER
+  env.terminations.foot_stuck.params.max_foot_speed: 0.1     # USER
+  env.terminations.foot_stuck.params.min_command: 0.1        # USER
+  # toppled: a hip or thigh touching (> force_threshold N) while the base is tilted past ~60 deg (tilt_cos = -cos 60).
+  env.terminations.toppled.params.tilt_cos: -0.5             # USER: 1.0 or more = pure contact trigger
+  env.terminations.toppled.params.force_threshold: 1.0       # USER
+
   # --- commands (CommandsCfg.base_velocity) ---
   env.commands.base_velocity.rel_standing_envs: 0.2
   env.commands.base_velocity.resampling_time_range: [10.0, 10.0]
   env.commands.base_velocity.rel_low_speed_envs: 0.35
   env.commands.base_velocity.low_speed_max: 0.3
-  env.commands.base_velocity.ranges.lin_vel_x: [-1.0, 1.0]
-  env.commands.base_velocity.ranges.lin_vel_y: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.lin_vel_x: [-0.4, 1.0]   # USER: forward-biased, the D435 only looks forward
+  env.commands.base_velocity.ranges.lin_vel_y: [-0.6, 0.6]   # USER: less strafing
   env.commands.base_velocity.ranges.ang_vel_z: [-1.0, 1.0]
   env.commands.base_velocity.ranges.ang_pos_x: [-0.3, 0.3]   # lean
   env.commands.base_velocity.ranges.ang_pos_y: [-0.6, 0.6]   # pitch

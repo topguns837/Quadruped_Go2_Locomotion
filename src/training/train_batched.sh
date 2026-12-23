@@ -42,9 +42,6 @@ Training (forwarded to train.py)
   --headless               no window, no stream (the default when neither --livestream nor --gui is given)
   --livestream 1|2         stream the viewport over WebRTC (implies headless rendering); 2 = private network
   --gui                    native Isaac window (neither --headless nor --livestream)
-  --allow_large_render     permit --gui/--livestream with --num_envs above the render cap (default cap 256; env
-                           RENDER_ENV_CAP). Rendering every env costs huge host RAM -- 2048 OOM-killed the host
-                           (~120 GB); headless is unaffected. Only raise this if you know the box has the RAM.
   --rendering_mode MODE    performance | balanced | quality (use performance with --livestream/--gui)
   --seed N                 environment/agent seed
 
@@ -89,8 +86,6 @@ DASHBOARD=1
 VIEWER=1
 DASH_OUT="${DASH_OUT:-/tmp/dashboard.png}"
 DRY=0
-ALLOW_LARGE_RENDER=0
-RENDER_ENV_CAP="${RENDER_ENV_CAP:-256}"
 PASS=()
 
 # ---- argument parsing ----------------------------------------------------------------------------------------------
@@ -120,7 +115,6 @@ while [ $# -gt 0 ]; do
     --dashboard_output) take "$@"; DASH_OUT="$VAL"; shift "$SHIFT" ;;
     --vram_tol_mib) take "$@"; VRAM_TOL_MIB="$VAL"; shift "$SHIFT" ;;
     --release_timeout) take "$@"; RELEASE_TIMEOUT="$VAL"; shift "$SHIFT" ;;
-    --allow_large_render) ALLOW_LARGE_RENDER=1; shift ;;
     --dry_run) DRY=1; shift ;;
     --max_iterations|--resume|--load_run|--checkpoint|--load_checkpoint)
       die "$opt is managed by this script (use --batch_iterations / --total_iterations)" ;;
@@ -145,17 +139,9 @@ CFG="src/env/quadruped_go2_locomotion/agents/rsl_rl_ppo_cfg.py"
 [ -n "$EXP" ] || EXP="$(grep -oP 'experiment_name = "\K[^"]+' "$CFG" | head -1)"
 [ -n "$EXP" ] || die "cannot determine the experiment name (pass --experiment_name)"
 
-# Rendering (native --gui or --livestream) builds every environment in the render graph, which costs enormous host
-# RAM: at 2048 envs it reached ~120 GB and the kernel OOM-killed the whole host (headless uses ~8 GB). Refuse a
-# render run whose env count is above the cap so it can't silently take the desktop down; --allow_large_render
-# overrides. The headless default run is never affected.
-rendering=0
-{ [ -n "$LIVESTREAM" ] || [ "$HEADLESS" = "0" ]; } && rendering=1
-if [ "$rendering" -eq 1 ] && [ "$NUM_ENVS" -gt "$RENDER_ENV_CAP" ] && [ "$ALLOW_LARGE_RENDER" -eq 0 ]; then
-  die "rendering (--gui/--livestream) with --num_envs $NUM_ENVS exceeds the render cap $RENDER_ENV_CAP; rendering
-every env OOM-killed the host at 2048. Use a smaller --num_envs (e.g. 64-256) to watch, keep --headless for the
-full $NUM_ENVS run, or pass --allow_large_render / set RENDER_ENV_CAP to override."
-fi
+# Note: rendering (--gui / --livestream) builds every environment in the render graph and costs a lot of host RAM (about 60 MB
+# per env; 2048 envs reached ~120 GB once and the kernel OOM-killed the host). There is no env-count limit here any more: keep
+# big runs headless (the default, ~8 GB host RAM) and watch a few envs with --num_envs 64-256 when rendering.
 
 # Arguments forwarded to train.py on every batch.
 train_args=(--task="$TASK" --num_envs "$NUM_ENVS")
@@ -229,7 +215,9 @@ start_viewer() {
   command -v feh >/dev/null 2>&1 || { say "viewer: feh is not installed; open $DASH_OUT yourself"; return 0; }
   [ -n "${DISPLAY:-}" ] || { say "viewer: no DISPLAY; open $DASH_OUT yourself"; return 0; }
   if pgrep -f "feh .*$DASH_OUT" >/dev/null 2>&1; then return 0; fi   # already open (e.g. the tmux viewer pane)
-  setsid bash -c 'for _ in $(seq 1 90); do [ -s "$1" ] && break; sleep 2; done; exec feh --scale-down --reload 0.5 "$1"' \
+  # Wait up to 15 min for the first PNG (a GUI start, the warm start and loading DeFM can take several minutes before the first
+  # event file exists); feh on a missing file would exit at once, so give up quietly instead.
+  setsid bash -c 'for _ in $(seq 1 450); do [ -s "$1" ] && exec feh --scale-down --reload 0.5 "$1"; sleep 2; done' \
     _ "$DASH_OUT" >/dev/null 2>&1 &
   VIEWER_PID=$!
   say "viewer: feh opened on $DASH_OUT (refreshes itself)"

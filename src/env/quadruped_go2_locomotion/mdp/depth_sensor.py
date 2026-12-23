@@ -162,3 +162,22 @@ class DepthImageFlat(DepthImage):
 
     def __call__(self, env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg = SceneEntityCfg("depth_camera")) -> torch.Tensor:
         return super().__call__(env, sensor_cfg).flatten(start_dim=1)
+
+
+class DefmDepthFeature(DepthImage):
+    """:class:`DepthImage` followed by the frozen DeFM EfficientNet-B0: ``(num_envs, 192)`` features instead of pixels.
+
+    The noise, holes, frame rate and latency are those of ``DepthImage``; the encoder (``modules/defm_encoder.py``, weights from
+    ``resources/fetch_defm.sh``) sees what the policy would have seen as pixels. Select with ``env.depth.encoder: defm`` together
+    with ``agent.policy.encoder: features``. Frozen and under ``no_grad``: nothing here trains.
+    """
+
+    def __init__(self, cfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        from ..modules.defm_encoder import DefmDepthEncoder
+
+        self._defm = DefmDepthEncoder(height=self._shape[0], width=self._shape[1], chunk=256, half=True).to(env.device)
+
+    def __call__(self, env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg = SceneEntityCfg("depth_camera")) -> torch.Tensor:
+        image = super().__call__(env, sensor_cfg)
+        return self._defm(image.flatten(start_dim=1))

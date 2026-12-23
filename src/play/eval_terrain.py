@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cli_args  # isort: skip
 import model_paths  # isort: skip
 import policy_interface  # isort: skip
+import terrain_play  # isort: skip
 import terrain_scoring as scoring  # isort: skip
 
 parser = argparse.ArgumentParser(description="Score a policy per terrain type and difficulty row.")
@@ -43,6 +44,22 @@ parser.add_argument("--seed", type=int, default=0, help="Seed of the environment
 parser.add_argument("--reps", type=int, default=2, help="Robots per terrain column and row.")
 parser.add_argument(
     "--rows", type=str, default="0,2,5,7,9", help="Difficulty rows to score, comma separated (0 easiest)."
+)
+parser.add_argument(
+    "--zero_depth", action="store_true", default=False,
+    help="Diagnostic: blank the depth observation group before the policy sees it. Compare with a normal run to see whether the "
+    "policy uses the camera at all. See also --shuffle_depth, the control for it.",
+)
+parser.add_argument(
+    "--shuffle_depth", action="store_true", default=False,
+    help="Diagnostic: give every robot another robot's depth image/features (keeps the values in the normal range, breaks the "
+    "link to the robot's own terrain). A policy that uses depth gets worse; one that ignores it does not.",
+)
+parser.add_argument(
+    "--ablate_group", type=str, default=None,
+    help="With --zero_depth / --shuffle_depth: which observation group to replace (default: the policy's depth group). "
+    "Use `--ablate_group terrain` on a privileged teacher to test whether it uses the heightmap (zero = 'the ground is where a "
+    "normal stance expects it').",
 )
 parser.add_argument("--condition", choices=("clean", "realistic"), default="clean")
 parser.add_argument("--out", type=str, default=None, help="CSV to write (default: <run>/eval_terrain/<condition>.csv).")
@@ -87,25 +104,6 @@ SCRIPT = [  # (seconds, [lin_x, lin_y, ang_z, pitch, lean])
 ]
 FOOT_RADIUS_M = 0.022
 CONTACT_N = 1.0
-
-
-def column_labels(mix) -> list[str]:
-    """Terrain type of every grid column, e.g. `steps_up` or `flat`."""
-    return [c.shape if c.variant in ("", None, "default") else f"{c.shape}_{c.variant}" for c in mix.columns]
-
-
-def place_robots(u, cols: list[int], rows: list[int], reps: int) -> tuple[list[int], list[int]]:
-    """Put robot i on tile (rows, cols) of the course at its centre and return its (row, col)."""
-    terrain = u.scene.terrain
-    levels, types = [], []
-    for c in cols:
-        for r in rows:
-            levels += [r] * reps
-            types += [c] * reps
-    terrain.terrain_levels[:] = torch.tensor(levels, device=u.device)
-    terrain.terrain_types[:] = torch.tensor(types, device=u.device)
-    terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
-    return levels, types
 
 
 def run_course(env, policy, dt: float) -> scoring.StepRecords:
@@ -173,7 +171,7 @@ def run_course(env, policy, dt: float) -> scoring.StepRecords:
 def main(env_cfg, agent_cfg):
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     mix = tcfg.load(tcfg.DEFAULT_PATH) if getattr(env_cfg, "terrain_config", None) in (None, tcfg.DEFAULT_PATH) else tcfg.load(env_cfg.terrain_config)
-    labels = column_labels(mix)
+    labels = terrain_play.column_labels(mix)
     cols = list(range(len(labels) if args_cli.max_cols is None else min(args_cli.max_cols, len(labels))))
     rows = sorted({int(x) for x in args_cli.rows.split(",")})
     if rows[-1] >= mix.rows:
@@ -211,8 +209,14 @@ def main(env_cfg, agent_cfg):
     else:
         runner.load(resume_path)
     policy = runner.get_inference_policy(device=u.device)
+    if args_cli.zero_depth or args_cli.shuffle_depth:
+        policy = policy_interface.ablate_depth(
+            policy, args_cli.ablate_group or agent_cfg.to_dict()["policy"].get("depth_group", "depth"),
+            "zero" if args_cli.zero_depth else "shuffle",
+        )
+        print(f"[INFO] ablation of group {args_cli.ablate_group or 'depth'}: the policy sees {'zeros' if args_cli.zero_depth else 'another robot'}'s values")
 
-    place_robots(u, cols, rows, args_cli.reps)
+    terrain_play.place_robots(u, cols, rows, args_cli.reps)
     env.reset()
     dt = u.step_dt
     print(f"[INFO] {env_cfg.scene.num_envs} robots: {len(cols)} columns x rows {rows} x {args_cli.reps} reps, {args_cli.condition}")

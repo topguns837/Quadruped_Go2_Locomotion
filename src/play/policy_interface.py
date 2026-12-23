@@ -394,8 +394,30 @@ def checkpoint_dims(checkpoint: str) -> tuple[int, int] | None:
     return int(state["actor.0.weight"].shape[1]), int(state["critic.0.weight"].shape[1])
 
 
-def _built_dims(obs_dims: dict, obs_groups: dict) -> tuple[int, int]:
-    return tuple(sum(obs_dims[g][0] for g in obs_groups[k]) for k in ("policy", "critic"))
+def checkpoint_picture(checkpoint: str) -> tuple[int, int | None] | None:
+    """For a depth policy (``ActorCriticPerceptive``): (GRU hidden size, width of the feature vector ``visual_proj`` reads).
+
+    The picture goes encoder -> ``visual_proj`` -> GRU, and only the GRU's output joins the proprioception at the actor MLP, so the
+    MLP's first layer is ``proprio + hidden`` wide, not the sum of the observation groups. The second value is None when the
+    policy has its own CNN (it reads the raw pixels), else the size of the precomputed features (the DeFM encoder's 192). Returns
+    None for any other network.
+    """
+    import torch
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True).get("model_state_dict", {})
+    if "memory_a.rnn.weight_hh_l0" not in state or "visual_proj.0.weight" not in state:
+        return None
+    hidden = int(state["memory_a.rnn.weight_hh_l0"].shape[1])
+    has_cnn = any(k.startswith("depth_encoder.") for k in state)
+    return hidden, (None if has_cnn else int(state["visual_proj.0.weight"].shape[1]))
+
+
+def _built_dims(obs_dims: dict, obs_groups: dict, picture: tuple[int, int | None] | None = None, depth_group: str = "depth") -> tuple[int, int]:
+    """(actor, critic) input widths the environment builds. With ``picture`` the depth group counts as the GRU's output size."""
+    actor = sum(obs_dims[g][0] for g in obs_groups["policy"] if picture is None or g != depth_group)
+    if picture is not None:
+        actor += picture[0]
+    return actor, sum(obs_dims[g][0] for g in obs_groups["critic"])
 
 
 def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | None:
@@ -411,7 +433,13 @@ def dimension_error(checkpoint: str, obs_dims: dict, obs_groups: dict) -> str | 
     expected = checkpoint_dims(checkpoint)
     if expected is None:
         return None
-    built = _built_dims(obs_dims, obs_groups)
+    picture = checkpoint_picture(checkpoint)
+    if picture is not None and picture[1] is not None and obs_dims.get("depth", (None,))[0] != picture[1]:
+        return (
+            f"{checkpoint} reads {picture[1]} depth features per robot, but the environment's depth group has "
+            f"{obs_dims.get('depth', ('none',))[0]} values. Is env.depth.encoder (raw/defm) the one it was trained with?"
+        )
+    built = _built_dims(obs_dims, obs_groups, picture)
     if built[0] == expected[0]:
         return None
     return (
@@ -486,3 +514,26 @@ def configure(checkpoint: str, env_cfg, agent_cfg, hydra_args: list[str], deploy
         for line in deploy_differences(interface, profile):
             print(f"[WARN] deploy profile {os.path.basename(profile)} differs from the model: {line}")
     return interface
+
+
+def ablate_depth(policy, depth_group: str, mode: str):
+    """Wrap an inference policy so its ``depth_group`` observation is replaced before every call (a diagnostic).
+
+    ``mode``: ``zero`` = all zeros; ``shuffle`` = each robot gets another robot's depth (a fixed rotation by half the batch), which
+    keeps the values in the encoder's normal range but cuts the link to the robot's own terrain. Zeroing is the plain test; the
+    shuffle is the control for it (zeros are far outside what a feature encoder such as DeFM ever outputs, so a policy can react to
+    them without using the picture). The observation is a TensorDict; it is cloned, never changed in place.
+    """
+    if mode not in ("zero", "shuffle"):
+        raise ValueError(f"depth ablation must be 'zero' or 'shuffle' (got {mode!r})")
+
+    def wrapped(obs):
+        picture = obs[depth_group]
+        obs = obs.clone()
+        if mode == "zero":
+            obs[depth_group] = picture.new_zeros(picture.shape)
+        else:
+            obs[depth_group] = picture.roll(shifts=max(1, picture.shape[0] // 2), dims=0)
+        return policy(obs)
+
+    return wrapped

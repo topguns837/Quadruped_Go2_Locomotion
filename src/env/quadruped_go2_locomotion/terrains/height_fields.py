@@ -532,6 +532,7 @@ def gaps(
     width_m=GAP_WIDTH_M,
     depth_m=GAP_DEPTH_M,
     pad_m=PAD_M,
+    clearance_m=GAP_CLEARANCE_M,
 ) -> np.ndarray:
     """Holes in the ground with vertical walls, five kinds, to step over, around, across or between.
 
@@ -542,14 +543,14 @@ def gaps(
     * stone fields (from 0.5): a moat 55-80 cm wide with 3-5 stepping stones 25-35 cm across inside it.
 
     Depth is 10 cm at difficulty 0 up to 30 cm at 1 for the deepest gap; the others are somewhere between 10 cm and that. Gaps
-    stay ``GAP_CLEARANCE_M`` away from the pad, the border and each other (a stone field is one gap, its stones are ground).
+    stay ``clearance_m`` (default ``GAP_CLEARANCE_M``; lower it, with the counts, for a denser field) away from the pad, the border and each other (a stone field is one gap, its stones are ground).
     The counts and ``angle`` (rad, for every straight gap) override the random draw, mostly for tests.
     """
     rng = _rng(rng)
     n = _cells(size_m, horizontal_scale)
     x, y, reach, m, crop = _padded(n, horizontal_scale)
     half = size_m / 2
-    clear = max(1, round(GAP_CLEARANCE_M / horizontal_scale))
+    clear = max(1, round(clearance_m / horizontal_scale))
     deepest = _lerp(*depth_m, difficulty)
     max_width = _lerp(*width_m, difficulty)
     n_trenches = 8 + _round(6 * difficulty) if n_trenches is None else n_trenches
@@ -557,7 +558,7 @@ def gaps(
     n_bridged = (int(difficulty >= 0.25) + int(difficulty >= 0.5) + int(difficulty >= 0.75)) if n_bridged is None else n_bridged
     n_double = (int(difficulty >= 0.4) + int(difficulty >= 0.8)) if n_double is None else n_double
     n_stone_fields = (int(difficulty >= 0.5) + int(difficulty >= 0.9)) if n_stone_fields is None else n_stone_fields
-    allowed = (reach >= pad_m / 2 + GAP_CLEARANCE_M) & (reach <= half - GAP_CLEARANCE_M)
+    allowed = (reach >= pad_m / 2 + clearance_m) & (reach <= half - clearance_m)
     z = np.zeros((m, m))
     taken = np.zeros((m, m), dtype=bool)
 

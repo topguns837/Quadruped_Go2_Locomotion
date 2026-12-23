@@ -85,6 +85,7 @@ class TerrainReference:
         self.surface = tr.fill_gaps(ground, up(col_gap))
         self.edge = tr.edge_map(ground, up(col_edge), RES)
         self.col_flat = col_flat
+        self.col_gap = col_gap
         self.offsets = tr.patch_offsets(**PATCH).to(self.device)
         self.hm_offsets = tr.patch_offsets(*tr.HEIGHTMAP_SHAPE).to(self.device)  # the critic's heightmap window
         self._plane_step = -1
@@ -99,6 +100,11 @@ class TerrainReference:
     def on_flat(self, xy: torch.Tensor) -> torch.Tensor:
         """True where the tile under ``xy`` is a flat one."""
         return self.col_flat[self.tile_index(xy)[1]]
+
+    def on_gap(self, xy: torch.Tensor) -> torch.Tensor:
+        """True where the tile under ``xy`` (..., 2) is a gaps tile (any row)."""
+        lead = xy.shape[:-1]
+        return self.col_gap[self.tile_index(xy.reshape(-1, 2))[1]].reshape(lead)
 
     # -- per-step plane under the base --------------------------------------------------------------------------
     def plane(self, env, base_xy: torch.Tensor, yaw: torch.Tensor):

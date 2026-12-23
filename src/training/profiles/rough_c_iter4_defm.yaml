@@ -1,0 +1,201 @@
+# Training profile: rough_c_iter4_defm -- rough_c_iter4 with the frozen DeFM EfficientNet-B0 as the depth encoder (a one-off test)
+#
+# Identical to rough_c_iter4 (warm start, terrain, rewards, DR, commands, phases) except the picture path: the observation term
+# runs the frozen DeFM encoder on the (noisy, delayed) depth image and the actor's `depth` group is its 192 features, so
+# the policy reads  features -> Linear -> GRU  instead of  pixels -> small CNN -> Linear -> GRU. Needs the weights once:
+#   bash src/env/quadruped_go2_locomotion/resources/fetch_defm.sh
+# Costs roughly +6 s per iteration at 2048 envs (the encoder runs every control step). Keep both profiles in step by hand.
+#
+# (rough_c_iter4: Rough terrain, iter4's 47-input actor warm-started from models/11_18_26_iter4_realistic)
+#
+# SCAFFOLD: the network, recipe block (kp40/kd0.8, 47 inputs, iter4 rewards) and warm start are set. Everything marked "USER:" or
+# "# USER" below (terrain per phase, phase lengths, forces, curriculum thresholds) is a proposal for you to set before the real run.
+# Actor = depth -> frozen DeFM -> Linear -> GRU -> [proprio | GRU out] -> iter4 MLP; the critic reads [critic, terrain] (as rough_b_critic).
+#   bash src/training/train.sh --profile rough_c_iter4_defm --dry_run   # print the per-phase commands only
+#   bash src/training/train.sh --profile rough_c_iter4_defm        # real run (headless)
+
+# How many training phases this profile runs. It must equal the number of entries under `phases:` below
+# (1 = a single-phase run; a profile with `num_phases: 4` needs four phase entries). `train.sh --num_phases K`
+# runs only the first K of them.
+num_phases: 2
+
+experiment_name: go2_rough_c_iter4_defm
+run_dir: run_rough_c_iter4_defm
+task: Quadruped-Locomotion-Go2-Rough-Vision
+perception:
+  sensor: d435_front
+  backend: raycast
+num_envs: 2048
+seed: 20261221   # explicit and shared by rough_a / rough_b_critic
+
+# Live graphs while training: train_batched.sh (re)starts src/common/live_dashboard.py at the start of every batch and
+# opens feh on its PNG -- no separate tmux dashboard / viewer panes needed. CLI: --no_dashboard, --no_viewer,
+# --dashboard_output PATH override these per run.
+dashboard: true                       # run the live dashboard (writes a PNG every ~0.5 s)
+viewer: true                          # open a feh window on that PNG (needs DISPLAY + feh; else skipped)
+dashboard_output: /tmp/dashboard.png  # PNG the dashboard writes and feh shows
+
+probe: {every: 25}
+
+# Fresh runs start from iter4 (agents/warm_start.py): its MLP layers are copied, the first layers widened with zero columns, so
+# iteration 0 acts exactly like iter4. A resume ignores this block. difficulty_scale 0.0 = the DR ramp starts from nothing.
+warm_start:
+  checkpoint: models/11_18_26_iter4_realistic/model_24999.pt
+  difficulty_scale: 0.0
+  freeze_actor_iterations: 300   # only the picture path + the new columns learn for the first 300 PPO updates
+  # What the freeze covers (fixed in code: agents/actor_critic_depth.py ActorCriticPerceptive.freeze_actor_trunk; only the
+  # length is set here, 0 = no freeze). For these first updates:
+  #   FROZEN   - all layers of the copied iter4 actor MLP (256-512-128-12) and the action-noise std
+  #   FROZEN   - the first MLP layer's 47 proprio columns (their gradient is zeroed)
+  #   TRAINS   - the first MLP layer's new columns (the 64 GRU outputs, start at 0), visual_proj, the picture GRU
+  #   TRAINS   - the critic (never frozen; its first layer got 195 new zero columns for the terrain group)
+  # After the freeze the whole actor trains ("Warm start: actor unfrozen" in the log). A resume ignores this block.
+  # The depth encoder is the frozen DeFM EfficientNet-B0: never trained in any phase (modules/defm_encoder.py).
+
+# Complete baseline (the iter4-realistic values); applied to every phase, a phase's own value wins.
+overrides:
+  # --- network input and actuator model: what makes this the 47-input, kp40/kd0.8 policy ---
+  # Single frame. The actor sees 47 = ang_vel 3 + gravity 3 + command 5 + joint_pos 12 + joint_vel 12 + last_action 12 and the
+  # critic 50 (adds base_lin_vel 3). history_length must be the same on both groups.
+  env.observations.policy.history_length: 1
+  env.observations.critic.history_length: 1
+  # 5 command columns in the observation (no height column), and the height command pinned to the nominal stance height so
+  # the height reward target is the fixed 0.337 m iter4 trained against.
+  env.observations.policy.velocity_commands.params.command_dim: 5
+  env.observations.critic.velocity_commands.params.command_dim: 5
+  env.commands.base_velocity.ranges.height: [0.337, 0.337]
+  # Raw joint velocity with the old adversarial noise and no EMA (cutoff_hz 0.0 = filter off; it is a float because Hydra
+  # refuses a float -> null change).
+  env.observations.policy.joint_vel.params.noise_amp: 1.5
+  env.observations.policy.joint_vel.params.cutoff_hz: 0.0
+  # PD gains: same nominal on the hip/thigh and calf groups. Deploy (go2_locomotion.yaml) must match.
+  env.scene.robot.actuators.hip_thigh.stiffness: 40.0
+  env.scene.robot.actuators.calves.stiffness: 40.0
+  env.scene.robot.actuators.hip_thigh.damping: 0.8
+  env.scene.robot.actuators.calves.damping: 0.8
+
+  # --- disturbances / domain randomisation (EventCfg); magnitudes curriculum-scaled by env.difficulty_scale ---
+  env.events.push_robot_force.params.max_force: 15.0        # N per axis at full difficulty
+  env.events.push_robot_force.params.max_torque: 2.0        # Nm at full difficulty
+  env.events.push_robot.params.max_velocity: 0.5            # m/s velocity kick
+  env.events.robot_mass.params.max_abs_kg: 2.0                                # +-kg added to base (randomize_base_mass_curriculum)
+  env.events.robot_com.params.max_xyz: [0.06, 0.05, 0.08]                     # m COM offset (x, y, z)
+  env.events.actuator_gains.params.stiffness_distribution_params: [0.9, 1.1]  # x nominal kp (scale)
+  env.events.actuator_gains.params.damping_distribution_params: [0.9, 1.1]    # x nominal kd (scale)
+  env.events.joint_armature.params.armature_distribution_params: [0.75, 1.5]  # x nominal JOINT_ARMATURE
+  env.events.joint_friction.params.friction_distribution_params: [0.0, 0.1]   # Nm absolute
+  env.events.physics_material.params.static_friction_range: [0.5, 1.2]
+  env.events.physics_material.params.dynamic_friction_range: [0.4, 1.0]
+
+  # --- difficulty curriculum (CurriculumCfg.difficulty) ---
+  env.curriculum.difficulty.params.step: 0.025
+  # USER: the A/B runs never ramped the DR difficulty on Rough (time-out fraction ~0.6 < 0.8). 0.55 is a proposal, set it yourself.
+  env.curriculum.difficulty.params.up_thresh: 0.70
+  env.curriculum.difficulty.params.down_thresh: 0.4
+  env.curriculum.difficulty.params.dwell_steps: 6000
+  env.curriculum.difficulty.params.settle_steps: 2000
+  env.curriculum.difficulty.params.min_episodes: 500
+
+  # --- reward weights (RewardsCfg) -- the full set ---
+  env.rewards.track_lin_vel_xy_exp.weight: 6.0
+  env.rewards.track_lin_vel_xy_broad.weight: 4.0
+  env.rewards.track_ang_vel_z_exp.weight: 1.2
+  env.rewards.track_ang_vel_z_broad.weight: 0.8
+  env.rewards.standing_when_commanded.weight: -4.0
+  env.rewards.track_ang_vel_deficit.weight: -0.5
+  env.rewards.track_pitch_exp.weight: 3.0
+  env.rewards.track_lean_exp.weight: 3.0
+  env.rewards.lin_vel_z_l2.weight: -2.0
+  env.rewards.ang_vel_xy_l2.weight: -0.05
+  env.rewards.dof_torques_l2.weight: -3.0e-5
+  env.rewards.dof_acc_l2.weight: -5.0e-7
+  env.rewards.action_rate_l2.weight: -0.03
+  env.rewards.dof_vel_l2.weight: -1.0e-4
+  env.rewards.action_jerk_l2.weight: -0.03
+  env.rewards.joint_torque_rate_l2.weight: -1.0e-3
+  env.rewards.is_alive.weight: 2.0
+  env.rewards.termination_penalty.weight: -750.0
+  env.rewards.undesired_contacts.weight: -1.0
+  env.rewards.undesired_contacts_arm.weight: -1.0
+  env.rewards.height_penalty.weight: -15.0
+  env.rewards.hip_crossing.weight: -0.5
+  env.rewards.foot_sliding.weight: -1.0
+  env.rewards.gait_coordination.weight: 1.0
+  env.rewards.stand_still.weight: 5.0
+  env.rewards.foot_lift.weight: 0.5
+  env.rewards.dof_pos_limits.weight: -1.0
+  env.rewards.joint_deviation.weight: -0.005
+
+  # --- terminations added on Rough (rough_env_cfg.apply_ground_rewards); both end the episode as a fall (-750) ---
+  # foot_stuck: a foot more than depth_below_m under the ground around it, nearly still (< max_foot_speed m/s) while a walk of at
+  # least min_command m/s is commanded. The GRACE PERIOD is grace_steps control steps (50 = 1 s at 50 Hz) of that in a row, the time
+  # the policy gets to free the leg itself. terminate: false only logs it (Episode_Termination/foot_stuck stays 0).
+  env.terminations.foot_stuck.params.grace_steps: 50         # USER: grace period before a wedged leg ends the episode
+  env.terminations.foot_stuck.params.terminate: true         # USER: false = measure only (A/B baseline)
+  env.terminations.foot_stuck.params.depth_below_m: 0.05     # USER
+  env.terminations.foot_stuck.params.max_foot_speed: 0.1     # USER
+  env.terminations.foot_stuck.params.min_command: 0.1        # USER
+  # toppled: a hip or thigh touching (> force_threshold N) while the base is tilted past ~60 deg (tilt_cos = -cos 60).
+  env.terminations.toppled.params.tilt_cos: -0.5             # USER: 1.0 or more = pure contact trigger
+  env.terminations.toppled.params.force_threshold: 1.0       # USER
+
+  # --- commands (CommandsCfg.base_velocity) ---
+  env.commands.base_velocity.rel_standing_envs: 0.2
+  env.commands.base_velocity.resampling_time_range: [10.0, 10.0]
+  env.commands.base_velocity.rel_low_speed_envs: 0.35
+  env.commands.base_velocity.low_speed_max: 0.3
+  env.commands.base_velocity.ranges.lin_vel_x: [-0.4, 1.0]   # USER: forward-biased, the D435 only looks forward
+  env.commands.base_velocity.ranges.lin_vel_y: [-0.6, 0.6]   # USER: less strafing
+  env.commands.base_velocity.ranges.ang_vel_z: [-1.0, 1.0]
+  env.commands.base_velocity.ranges.ang_pos_x: [-0.3, 0.3]   # lean
+  env.commands.base_velocity.ranges.ang_pos_y: [-0.6, 0.6]   # pitch
+
+  # --- agent / PPO (rsl_rl_ppo_cfg) ---
+  agent.algorithm.learning_rate: 1.0e-3
+  agent.algorithm.gamma: 0.99
+  agent.algorithm.lam: 0.95
+  agent.algorithm.entropy_coef: 0.0075
+  agent.algorithm.clip_param: 0.2
+  agent.algorithm.value_loss_coef: 0.5
+  agent.algorithm.desired_kl: 0.01
+  agent.algorithm.num_learning_epochs: 5
+  agent.algorithm.num_mini_batches: 4
+  agent.save_interval: 100
+
+  # --- the network (agents/actor_critic_depth.py: ActorCriticPerceptive) ---
+  # actor: depth -> small CNN -> Linear -> GRU (picture only); [proprio 47 | GRU hidden] -> iter4's MLP [256,512,128] -> 12 actions
+  # critic: plain MLP on [critic 50 | terrain 195] (iter4's critic, first layer widened with zero columns by warm_start)
+  agent.policy.class_name: ActorCriticPerceptive
+  agent.policy.noise_std_type: log
+  agent.policy.actor_obs_normalization: false
+  agent.policy.critic_obs_normalization: false
+  # The depth group already holds DeFM's 192 features (env.depth.encoder: defm); depth_latent / depth_channels are not used.
+  agent.policy.encoder: features
+  env.depth.encoder: defm
+  agent.policy.visual_proj_dim: 128
+  agent.policy.rnn_type: gru
+  agent.policy.rnn_hidden_dim: 64
+  agent.obs_groups.policy: [policy, depth]
+  agent.obs_groups.critic: [critic, terrain]
+
+phases:
+  # Phase 1 -- ideal depth. USER: easier terrain, mild forces, iteration budget.
+  - name: ideal_depth
+    terrain: rough_terrain_phase_1   # USER: terrains/rough_terrain_phase_1.yaml (the easier mix); same tile grid as terrain.yaml
+    iterations: 10000      # USER
+    batched: true
+    batch_iterations: 2000
+    overrides:
+      env.depth.add_noise: false          # ideal depth: no noise, holes, frame-rate limit or latency
+      env.events.push_robot_force.params.max_force: 5.0     # USER
+      env.events.push_robot_force.params.max_torque: 1.0    # USER
+      env.curriculum.difficulty.params.step: 0.05           # USER
+
+  # Phase 2 -- realistic depth + the full randomisation and forces of the baseline above. USER: terrain, iteration budget.
+  - name: realistic_depth
+    terrain: terrain   # USER: the full mix, terrains/terrain.yaml (the default terrain)
+    iterations: 10000      # USER
+    batched: true
+    batch_iterations: 2000
+    overrides:
+      env.depth.add_noise: true

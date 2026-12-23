@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
+from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
@@ -64,6 +65,24 @@ def apply_ground_rewards(env_cfg):
                 "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET),
                 "asset_cfg": SceneEntityCfg("robot", body_names=FEET),
                 "min_level": EDGE_MIN_LEVEL,
+            },
+        )
+    if getattr(env_cfg.terminations, "foot_stuck", None) is None:
+        # A foot wedged in a gap for ~1 s and a sideways topple (a hip or thigh on the ground with the body tilted) both count as a fall
+        # (-750 via is_terminated)
+        env_cfg.terminations.foot_stuck = DoneTerm(  # USER: thresholds are first guesses, tune from the logs / A/B
+            func=mdp.foot_stuck,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=FEET),
+                # every tunable is listed so a profile can override it (Hydra only changes keys that exist)
+                "depth_below_m": 0.05, "max_foot_speed": 0.1, "min_command": 0.1, "grace_steps": 50, "terminate": True,
+            },
+        )
+        env_cfg.terminations.toppled = DoneTerm(
+            func=mdp.toppled,
+            params={
+                "sensor_cfg": SceneEntityCfg("contact_forces", body_names=[".*hip", ".*thigh"]),
+                "tilt_cos": -0.5, "force_threshold": 1.0,
             },
         )
     env_cfg.scene.contact_forces.history_length = CONTACT_HISTORY

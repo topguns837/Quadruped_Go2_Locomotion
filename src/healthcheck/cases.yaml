@@ -383,6 +383,14 @@ cases:
     expect: {contains: [' passed'], not_contains: [' failed', ' error']}
     timeout: 2400
 
+  - id: play-terrain-isaac
+    group: env
+    gpu: true
+    description: play.py --terrain puts robots on the chosen terrain type (spread over the rows, or pinned), refuses unknown names, lists the valid ones
+    cmd: "RUN_ISAAC_TESTS=1 PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/play/tests/test_play_terrain_isaac.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error']}
+    timeout: 1800
+
   - id: depth-math-torch
     group: env
     description: the GPU depth noise (D435 noise, quantization, holes) matches the numpy original, and the frame-rate/latency stream delays and repeats frames correctly
@@ -409,6 +417,13 @@ cases:
     group: env
     description: the per-terrain scoring credits each step to the tile under the robot, applies the 80%-of-commanded-distance success rule, counts falls on the tile where they happen and reports unvisited cells as missing
     cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/play/tests/test_terrain_scoring.py -q -p no:cacheprovider --tb=short"
+    expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
+    timeout: 300
+
+  - id: terrain-play-selection
+    group: env
+    description: play.py --terrain resolves a bare shape to all its variants and an exact label to one column, refuses unknown names with the valid list, and spreads few robots evenly over the difficulty rows
+    cmd: "PYTHONDONTWRITEBYTECODE=1 {py} -m pytest src/play/tests/test_terrain_play.py -q -p no:cacheprovider --tb=short"
     expect: {contains: [' passed'], not_contains: [' failed', ' error', ' skipped']}
     timeout: 300
 
